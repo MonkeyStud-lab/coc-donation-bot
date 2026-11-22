@@ -193,8 +193,8 @@ def event_ended_button(frame):
     # converted into resources. Match its fixed wording, never the variable
     # amount, and retain the same title/button/brightness checks.
     if not (matches('event_ended_message',(400,560,1440,750)) or
-            (not spotlight and matches('event_converted_message',(400,560,1440,750)) and
-             matches('event_converted_prefix',(400,650,1200,725)))):return None
+            (matches('event_converted_message',(400,560,1440,750)) and
+             matches('event_converted_prefix',(400,620 if spotlight else 650,1200,725)))):return None
     green=cv2.inRange(cv2.cvtColor(image[830:940,800:1060],cv2.COLOR_BGR2HSV),(30,80,140),(90,255,255)).mean()/255
     return (round(frame.shape[1]*.50),round(frame.shape[0]*(.815 if spotlight else .847))) if green>.50 else None
 

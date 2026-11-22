@@ -26,6 +26,12 @@ class ConvertedEventTests(unittest.TestCase):
         frame=cv2.imread(str(Path(__file__).parent/'fixtures/accounts/event-ended.png'))
         self.assertIsNotNone(event_ended_button(frame))
 
+    def test_spotlight_already_converted_medals(self):
+        frame=cv2.imread(str(Path(__file__).parent/'fixtures/accounts/spotlight-converted.png'))
+        self.assertEqual(event_ended_button(frame),(926,854))
+        frame[630:670,670:930]=0
+        self.assertIsNone(event_ended_button(frame))
+
     def test_mini_spotlight_requires_its_title_message_and_confirm_button(self):
         frame=cv2.imread(str(Path(__file__).parent/'fixtures/accounts/mini-spotlight.png'))
         self.assertEqual(event_ended_button(frame),(926,854))

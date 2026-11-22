@@ -150,8 +150,6 @@ class ChatMonitor:
             is_specific = kind == RequestKind.SPECIFIC
             if kind == RequestKind.SPECIFIC:
                 logger.info("Specific request detected (requested unit icons in chat)")
-            elif kind == RequestKind.HYBRID:
-                logger.info("Hybrid request detected (some icons + open remainder)")
             else:
                 logger.debug("Open/generic request (capacity bars only — no unit icon row)")
             if capacity is not None:

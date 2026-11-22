@@ -951,7 +951,7 @@ class DonationBot:
     def _should_handle_request(self, request: DonateRequest) -> bool:
         if request.kind == RequestKind.SPECIFIC:
             return True
-        # Open and hybrid use simple colored-slot fill when enabled.
+        # Open requests use simple colored-slot fill when enabled.
         return self.config.donate_open_requests
 
     def _has_donate_request(self, frame) -> bool:

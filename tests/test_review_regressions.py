@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+import numpy as np
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -91,6 +92,16 @@ class ReviewRegressions(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):ocr._get_reader()
             with self.assertRaises(RuntimeError):ocr._get_reader()
         module.Reader.assert_called_once_with(['en'],gpu=False,verbose=False,download_enabled=False)
+
+    def test_missing_fraction_reader_skips_image_preparation(self):
+        ocr = QuantityOCR()
+        image = np.zeros((16, 50, 3), dtype=np.uint8)
+        module = SimpleNamespace(Reader=Mock(side_effect=FileNotFoundError()))
+        with patch.dict('sys.modules', {'easyocr': module}), patch.object(ocr, '_fraction_variants') as prepare:
+            self.assertIsNone(ocr.read_fraction(image))
+            self.assertEqual(ocr.read_fractions(image), [])
+        module.Reader.assert_called_once()
+        prepare.assert_not_called()
 
     def bot(self):
         bot=DonationBot.__new__(DonationBot);bot.config=self.config

@@ -145,6 +145,15 @@ class QuantityOCR:
             logger.info("EasyOCR model ready")
         return self._reader
 
+    def _fraction_reader(self):
+        if self._reader_unavailable:
+            return None
+        try:
+            return self._get_reader()
+        except Exception as exc:
+            logger.debug("Optional fraction OCR unavailable: {}", exc)
+            return None
+
     def read_quantity(self, badge_roi: np.ndarray) -> int | None:
         if badge_roi.size == 0:
             return None
@@ -159,11 +168,13 @@ class QuantityOCR:
         """OCR a capacity fraction like '35/35' or '0/1'. Returns (current, total)."""
         if roi.size == 0:
             return None
+        reader = self._fraction_reader()
+        if reader is None:
+            return None
         # Single-row crops: try a couple variants and return the first parse.
         min_conf = min(0.2, self.confidence_threshold)
         for prepared in self._fraction_variants(roi):
             try:
-                reader = self._get_reader()
                 results = reader.readtext(prepared, allowlist="0123456789/", detail=1)
                 # Prefer individual hits, then joined text.
                 scored: list[tuple[float, int, int]] = []
@@ -194,13 +205,15 @@ class QuantityOCR:
         """OCR multiple N/M fractions ordered top → bottom."""
         if roi.size == 0:
             return []
+        reader = self._fraction_reader()
+        if reader is None:
+            return []
 
         min_conf = min(0.2, self.confidence_threshold)
         candidates: list[tuple[float, int, int, float]] = []
 
         for prepared in self._fraction_variants(roi):
             try:
-                reader = self._get_reader()
                 results = reader.readtext(prepared, allowlist="0123456789/", detail=1)
                 for bbox, text, conf in results:
                     if conf < min_conf:

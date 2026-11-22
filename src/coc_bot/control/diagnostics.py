@@ -492,7 +492,7 @@ DEBUG_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             (
                 "find_classify_request",
                 "Find + classify donation request",
-                "Look for a Donate button and report specific vs open/hybrid.",
+                "Look for a Donate button and report specific vs open.",
             ),
             (
                 "open_donation",

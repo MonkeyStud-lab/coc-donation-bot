@@ -1118,56 +1118,6 @@ class BotControlApp(DataToolsMixin, PageViewsMixin, tk.Tk):
         var.trace_add("write", _update)
         _update()
 
-    def _add_setting_row_classic(self, parent: tk.Misc, field, value) -> None:
-        """Original stacked card: label → description → control."""
-        card = self._card(parent, padx=8, pady=5)
-        block = tk.Frame(card, bg=theme.SURFACE_2)
-        block.pack(fill=tk.X, padx=14, pady=12)
-
-        tk.Label(
-            block,
-            text=field.label,
-            bg=theme.SURFACE_2,
-            fg=theme.TEXT,
-            font=ui_font(11, "bold"),
-            anchor="w",
-        ).pack(fill=tk.X)
-        desc = tk.Label(
-            block,
-            text=field.description,
-            bg=theme.SURFACE_2,
-            fg=theme.TEXT_SECONDARY,
-            font=ui_font(10),
-            wraplength=400,
-            justify=tk.LEFT,
-            anchor="w",
-        )
-        desc.pack(fill=tk.X, pady=(4, 8))
-        # Card padding + scrollbar.
-        self._track_wrap_label(desc, reserve=56, page_id="settings")
-
-        if field.kind == "bool":
-            var: tk.Variable = self._bool_var(bool(value))
-            ttk.Checkbutton(block, text="Enabled", variable=var).pack(anchor=tk.W)
-            self._setting_vars[field.key] = var
-        elif field.kind == "choice":
-            var = self._str_var(str(value))
-            box = ttk.Combobox(
-                block,
-                textvariable=var,
-                values=list(field.choices),
-                state="readonly",
-                width=20,
-            )
-            box.pack(anchor=tk.W)
-            self._setting_vars[field.key] = var
-        else:
-            var = self._str_var(str(value))
-            entry = ttk.Entry(block, textvariable=var, width=42)
-            entry.pack(anchor=tk.W, ipady=2)
-            self._setting_vars[field.key] = var
-            self._attach_setting_hint(block, field, var, side="below")
-
     def _add_tools_row_modern(
         self,
         block: tk.Frame,

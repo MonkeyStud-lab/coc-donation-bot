@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import numpy as np
 
@@ -64,6 +65,15 @@ def main() -> int:
     assert len(left) >= 8 and len(right) >= 8
     assert all(p[0] < frame.shape[1] * 0.2 for p in left)
     assert all(p[0] > frame.shape[1] * 0.8 for p in right)
+
+    # Replay a saved legacy sequence on a different capture resolution.
+    config.frame_width, config.frame_height = 640, 360
+    config.farm_deploy_sequence = {"side": "right", "pan_swipes": 0, "taps": [[100, 75], [210, 90]]}
+    config.farm_deploy_jitter_px = 0
+    controls = Mock()
+    legacy = EdgeDeployer(config, controls)
+    assert legacy.dump_army_along_edge(frame, tap_pause=0) == 2
+    assert controls.tap.call_args_list == [call(200, 150, jitter=0), call(420, 180, jitter=0)]
 
     print("verify_farm_offline: OK")
     print(f"  farm_enabled={config.farm_enabled} farm_calibrated={config.farm_calibrated}")

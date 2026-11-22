@@ -307,7 +307,7 @@ class ArmyRecoveryTests(TestCase):
         nav=AccountNavigator.__new__(AccountNavigator)
         nav.stop=lambda:False;nav.session=Mock();nav.tap=Mock()
         frames=[SimpleNamespace(name=n,shape=(1048,1853,3))
-                for n in ('army','army','attack','home','menu')]
+                for n in ('army','army','attack','attack','home','menu')]
         nav.frame=Mock(side_effect=frames)
         nav.session.navigator.classifier._clan_chat_anchor_visible.return_value=False
         nav.session.navigator.classifier._open_chat_icon_visible.return_value=True

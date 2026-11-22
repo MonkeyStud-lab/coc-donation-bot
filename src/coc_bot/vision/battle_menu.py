@@ -156,8 +156,8 @@ def direct_match_button(frame, *, stop_check=None):
         x, y, width, height = cv2.boundingRect(contour)
         if not (width > w*.16 and height > h*.07 and 2 < width/height < 5):
             continue
-        tab = frame[int(h*.045):int(h*.105), int(w*.073):int(w*.205)]
-        if "multiplayer" not in (read_short_label(tab, stop_check=stop_check) or ""):
+        # The compact drawer starts the title farther left than the wide one.
+        if "multiplayer" not in _white_label(frame, (.050,.055,.205,.104), stop_check):
             return None
         label = crop[y+int(height*.12):y+int(height*.55), x:x+width]
         # The gold fill is bright enough to defeat the old white-on-green OCR

@@ -178,6 +178,15 @@ class Navigator:
                     ScreenType.BATTLE,
                     ScreenType.BATTLE_RESULTS,
                 ):
+                    if screen == ScreenType.ATTACK_MENU and self.classifier.find_direct_match_button(frame):
+                        # The two multiplayer cards can resemble a surrender dialog.
+                        # Close the drawer on bare village terrain after a fresh read.
+                        fresh = self.capture.screenshot()
+                        if self.classifier.find_direct_match_button(fresh) and not self._stopping():
+                            h,w = fresh.shape[:2]
+                            self.input.tap(round(w*.80), round(h*.60), jitter=0)
+                        if self._sleep(.6):return False
+                        continue
                     logger.info(
                         "ensure_clan_chat: leaving attack UI (screen={})",
                         screen.value,

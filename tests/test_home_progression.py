@@ -699,6 +699,17 @@ class ProgressionPolicyTests(TestCase):
 
 @skipUnless(shutil.which('tesseract'),'Tesseract required for inspected UI fixtures')
 class ProgressionReaderTests(TestCase):
+    def test_compact_multiplayer_drawer_requires_both_menu_labels(self):
+        from coc_bot.progression.preparation import edit_army_button
+        from coc_bot.vision.battle_menu import direct_match_button
+        frame = cv2.imread(str(FIXTURES/'compact-multiplayer.png'))
+        self.assertEqual(edit_army_button(frame), (167, 992))
+        self.assertIsNotNone(direct_match_button(frame))
+        frame[:130] = 0
+        self.assertIsNone(direct_match_button(frame))
+        frame[980:1020,115:230] = 0
+        self.assertIsNone(edit_army_button(frame))
+
     def test_running_starter_upgrade_requires_name_and_real_busy_builder_count(self):
         r=ProgressionReader();frame=cv2.imread(str(FIXTURES/'running-upgrade.png'))
         self.assertEqual(r.availability(frame,'buildings'),(1,2))

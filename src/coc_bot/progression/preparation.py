@@ -167,11 +167,17 @@ def picker_editor_visible(frame, stop=None):
 
 def edit_army_button(frame, stop=None):
     # Keep portrait artwork outside the text crop; it adds false letters.
-    if _white_label(frame,(.088,.925,.185,.98),stop)!='editarmy':return None
     green=cv2.inRange(cv2.cvtColor(crop(frame,(.045,.915,.193,.99)),cv2.COLOR_BGR2HSV),
                       (30,70,100),(90,255,255))
-    if green.mean()/255<.25:return None
-    return round(frame.shape[1]*.117),round(frame.shape[0]*.951)
+    if green.mean()/255>=.25 and _white_label(frame,(.088,.925,.185,.98),stop)=='editarmy':
+        return round(frame.shape[1]*.117),round(frame.shape[0]*.951)
+    # Compact drawer wraps Edit Army onto two lines beside the portraits.
+    compact_green=cv2.inRange(cv2.cvtColor(crop(frame,(.023,.910,.133,.978)),cv2.COLOR_BGR2HSV),
+                              (30,70,100),(90,255,255))
+    if (compact_green.mean()/255>=.25 and _white_label(frame,(.071,.910,.116,.938),stop)=='edit'
+            and _white_label(frame,(.068,.939,.122,.968),stop)=='army'):
+        return round(frame.shape[1]*.09),round(frame.shape[0]*.947)
+    return None
 
 
 @lru_cache(maxsize=1)

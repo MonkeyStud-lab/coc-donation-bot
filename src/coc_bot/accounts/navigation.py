@@ -341,6 +341,8 @@ class AccountNavigator:
             frame=self.frame()
         from coc_bot.vision.battle_menu import direct_match_button
         if direct_match_button(frame,stop_check=self.stop) is not None:
+            if direct_match_button(self.frame(),stop_check=self.stop) is None:
+                raise ValueError('Multiplayer menu changed before account recovery')
             self.tap((round(frame.shape[1]*.80),round(frame.shape[0]*.60)))
             frame=self.frame()
         if nav.classifier._clan_chat_anchor_visible(frame):

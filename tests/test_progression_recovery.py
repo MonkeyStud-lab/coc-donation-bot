@@ -152,6 +152,12 @@ class ArmyRecoveryTests(TestCase):
         observed=[picker_level(frame[y:y+h,x:x+w]) for x,y,w,h in picker_boxes(frame)]
         self.assertEqual(observed,[8,8,6,8,6,None,None,None,None,8,7,7,1,None,None,None,None,None])
 
+    def test_large_picker_badges_on_kingofcoc_army(self):
+        from coc_bot.progression.preparation import picker_level
+        path = Path(__file__).parent/'fixtures/progression/king-level-badges.npz'
+        with np.load(path, allow_pickle=False) as cards:
+            self.assertEqual([picker_level(cards[key]) for key in cards.files], [6, 4, 3, 3, None])
+
     def test_level_three_picker_reads_all_four_unlocks_and_no_gray_cards(self):
         from coc_bot.progression.preparation import picker_boxes,picker_level
         frame=cv2.imread(str(Path(__file__).parent/'fixtures/progression/army-dimmed-105-175.png'))

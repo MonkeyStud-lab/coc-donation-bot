@@ -58,7 +58,7 @@ class StartupRecognitionTests(unittest.TestCase):
         self.assertEqual(self.store.account()['id'],self.a['id'])
 
     def test_registry_change_during_read_cannot_be_overwritten(self):
-        self.nav.identity.side_effect=lambda:(self.store.begin('add') or {'tag':self.b['tag']})
+        self.nav.identity.side_effect=lambda *_:(self.store.begin('add') or {'tag':self.b['tag']})
         with self.assertRaisesRegex(ValueError,'changed'):self.recognize()
         self.assertIsNotNone(self.store.load()['pending'])
 

@@ -502,7 +502,11 @@ class ArmyPreparation:
             logger.info('Army prepared — retaining the verified Find a Match menu')
             return True
         if match:
-            self.tap((round(frame.shape[1]*.80),round(frame.shape[0]*.60)))
+            if direct_match_button(self.frame(), stop_check=self.stop) != match:
+                raise ValueError('Multiplayer menu changed before returning home')
+            check_stop(self.stop)
+            self.s.input.back()
+            self.s._sleep(.6)
         from coc_bot.progression.home import ensure_home
         if not ensure_home(self.s.navigator):raise ValueError('Could not confirm home after army preparation')
 

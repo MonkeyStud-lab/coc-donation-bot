@@ -16,6 +16,34 @@ from coc_bot.accounts.service import Accounts
 
 
 class AccountsTests(TestCase):
+    def test_settings_verification_requires_stable_tag_and_saved_account_evidence(self):
+        from coc_bot.accounts.navigation import AccountNavigator
+        account = {'tag': '#PYLQG', 'game_name': 'King War'}
+        for tags, name, selected, outcome in (
+            (['#PYLQG'] * 2, 'King War', False, 'verified'),
+            (['#PYLQG'] * 2, '', True, 'verified'),
+            (['#PYLQG'] * 2, '', False, 'fallback'),
+            (['#PYLQG', '#YQGRJPC2L'], 'King War', True, 'fallback'),
+            (['#YQGRJPC2L'] * 2, 'King War', True, 'different'),
+        ):
+            with self.subTest(tags=tags, name=name, selected=selected):
+                nav = AccountNavigator(Mock())
+                nav.menu = Mock(side_effect=[object(), RuntimeError('Profile fallback')])
+                nav.button = Mock()
+                nav.frame = Mock()
+                with patch('coc_bot.accounts.navigation.find', return_value=(1,1)), \
+                     patch('coc_bot.accounts.navigation.read_tag', side_effect=tags), \
+                     patch('coc_bot.accounts.navigation.crop'), \
+                     patch('coc_bot.accounts.navigation.read_name', return_value=name):
+                    if outcome == 'verified':
+                        self.assertEqual(nav.identity(account, selected=selected)['tag'], account['tag'])
+                    elif outcome == 'different':
+                        with self.assertRaisesRegex(ValueError, 'different account'):
+                            nav.identity(account, selected=selected)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'Profile fallback'):
+                            nav.identity(account, selected=selected)
+
     def test_switch_allows_defense_to_finish_after_the_old_one_minute_limit(self):
         from coc_bot.accounts.navigation import AccountNavigator
         import numpy as np

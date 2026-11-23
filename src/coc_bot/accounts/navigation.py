@@ -270,7 +270,7 @@ class AccountNavigator:
         self.session.app.launch()
         return True
 
-    def menu(self):
+    def menu(self, *, allow_drawer_restart=True):
         frame = self.frame()
         nav = self.session.navigator
         # These dialogs can leave menu anchors visible underneath them. Recover
@@ -340,10 +340,13 @@ class AccountNavigator:
             self.tap(close)
             frame=self.frame()
         from coc_bot.vision.battle_menu import direct_match_button
-        if direct_match_button(frame,stop_check=self.stop) is not None:
-            if direct_match_button(self.frame(),stop_check=self.stop) is None:
+        drawer = direct_match_button(frame,stop_check=self.stop)
+        if drawer is not None:
+            if direct_match_button(self.frame(),stop_check=self.stop) != drawer:
                 raise ValueError('Multiplayer menu changed before account recovery')
-            self.tap((round(frame.shape[1]*.80),round(frame.shape[0]*.60)))
+            self.check()
+            self.input.back()
+            interrupted_sleep(.6,self.stop)
             frame=self.frame()
         if nav.classifier._clan_chat_anchor_visible(frame):
             nav.close_clan_chat(frame)
@@ -356,6 +359,22 @@ class AccountNavigator:
             if interrupted_sleep(.3,self.stop):self.check()
             frame=self.frame()
         if not home_build_control_visible(frame) or not nav.classifier._open_chat_icon_visible(frame):
+            if (allow_drawer_restart and drawer is not None
+                    and direct_match_button(frame,stop_check=self.stop) == drawer):
+                from coc_bot.accounts.startup import unresolved
+                from coc_bot.accounts.store import read
+                config = self.session.config
+                castle = read(config.data_dir/'reinforcements/state.json', {})
+                builders = read(config.data_dir/'builder_base/upgrades.json', {})
+                if (not unresolved(config) and not builders.get('pending')
+                        and castle.get('status') not in ('send_pending', 'send_unconfirmed')
+                        and direct_match_button(self.frame(), stop_check=self.stop) == drawer):
+                    self.check()
+                    logger.warning('Multiplayer menu stayed open after Back; relaunching once to resume the handoff')
+                    self.session.app.force_stop()
+                    self.check()
+                    self.session.app.launch()
+                    return self.menu(allow_drawer_restart=False)
             raise ValueError('Return to your home village before changing accounts')
         self.tap((round(frame.shape[1]*100/1853), round(frame.shape[0]*112/1048)))
         frame = self.frame()
@@ -363,8 +382,30 @@ class AccountNavigator:
             raise ValueError('Could not open the account menu')
         return frame
 
-    def identity(self):
+    def identity(self, expected=None, *, selected=False):
         frame=self.menu()
+        if expected and expected.get('tag'):
+            self.button('settings_tab', (.45, .02, .85, .13), frame=frame)
+            tags = []
+            for _ in range(2):
+                settings = self.frame()
+                if not (find(settings, 'id_heading', (.16,.13,.36,.24))
+                        and find(settings, 'id_switch', (.62,.13,.70,.25))):
+                    break
+                tags.append(read_tag(settings, (844/1853,201/1048,1170/1853,235/1048),
+                                     self.stop, cyan=True))
+            if len(tags) == 2 and tags[0] == tags[1] and tags[0]:
+                if tags[0] == expected['tag']:
+                    name = read_name(crop(settings,(844/1853,155/1048,1170/1853,197/1048)), self.stop)
+                    saved = expected.get('game_name', '')
+                    if selected or (name and name.strip().casefold() == saved.strip().casefold()):
+                        logger.info('Verified {} using two Settings tag reads and {}', tags[0],
+                                    'selected Supercell ID' if selected else 'saved village name')
+                        return {'tag': tags[0], 'name': name or saved}
+                elif selected:
+                    raise ValueError('A different account loaded; automation remains paused')
+            # A missing label or uncertain read still has the original independent Profile check.
+            frame=self.menu()
         self.button('my_profile', (.1, .02, .24, .13),frame=frame)
         frame = self.frame()
         first = read_tag(frame, (315/1853, 309/1048, 650/1853, 345/1048), self.stop)
@@ -491,7 +532,7 @@ class AccountNavigator:
             if home or menu:
                 loaded=time.monotonic()
                 logger.info('Account switch timing: account loading {:.2f}s',loaded-selected)
-                identity = self.identity()
+                identity = self.identity(account, selected=True)
                 if identity['tag'] != account['tag']:
                     raise ValueError('A different account loaded; automation remains paused')
                 self.button('menu_close', (.84, .02, .91, .14))

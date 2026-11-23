@@ -877,9 +877,11 @@ class DonationBot:
             self._visit_reason='Attack recovery must finish before another refill battle'
             return True
         self.set_mode(BotMode.DONATE)
-        if not self._stop_requested:
-            self.navigator.ensure_clan_chat(has_donate_request=self._has_donate_request)
-        self.game_state.transition(GameState.CLAN_CHAT if getattr(self.config,'donation_enabled',True) else GameState.HOME, reason="farm done")
+        ready = not self._stop_requested and self.navigator.ensure_clan_chat(has_donate_request=self._has_donate_request)
+        if ready:
+            self.game_state.transition(GameState.CLAN_CHAT if getattr(self.config,'donation_enabled',True) else GameState.HOME, reason="farm done")
+        else:
+            self.game_state.transition(GameState.RECOVERING, reason="return from farm still unverified")
         self._set_state("scan_chat")
         self._last_anti_idle = time.monotonic()
         if not manual and not self._stop_requested and pace is None:

@@ -23,7 +23,7 @@ def recognize_loaded(store, session, lease, stop):
     if before is None or unresolved(session.config):
         return None  # Existing account-specific recovery owns this startup.
     nav = AccountNavigator(session, stop)
-    identity = nav.identity()  # Two stable reads on each independent native tab.
+    identity = nav.identity(before)
     nav.check()
     state = store.load()
     if state.get('pending') or state['active'] != before['id']:

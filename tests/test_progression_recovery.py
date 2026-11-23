@@ -6,6 +6,7 @@ from unittest.mock import Mock,patch
 import cv2
 import numpy as np
 import shutil
+import tempfile
 
 from coc_bot.progression.preparation import army_page,army_editor_close_button
 from coc_bot.progression.space import obstacle,SpaceMaker,home_gems,free_builders
@@ -302,10 +303,35 @@ class ArmyRecoveryTests(TestCase):
             frame[85:140,740:1150]=0
             self.assertIsNone(army_editor_close_button(frame))
 
+    def test_stuck_multiplayer_drawer_relaunches_once_only_without_pending_actions(self):
+        from coc_bot.accounts.navigation import AccountNavigator
+        for pending in (True, False):
+            with self.subTest(pending=pending), tempfile.TemporaryDirectory() as directory:
+                session = Mock()
+                session.config.data_dir = Path(directory)
+                session.navigator.classifier._clan_chat_anchor_visible.return_value = False
+                nav = AccountNavigator(session)
+                nav.frame = Mock(return_value=SimpleNamespace(shape=(1048,1853,3)))
+                with patch('coc_bot.accounts.navigation.interrupted_sleep', return_value=False), \
+                     patch('coc_bot.progression.home.recover_home_overlay', return_value=False), \
+                     patch('coc_bot.vision.notices.reward_reveal_visible', return_value=False), \
+                     patch('coc_bot.vision.notices.stalled_season_bank_visible', return_value=False), \
+                     patch('coc_bot.progression.preparation.picker_editor_visible', return_value=False), \
+                     patch('coc_bot.progression.preparation.army_editor_close_button', return_value=None), \
+                     patch('coc_bot.accounts.navigation.find', return_value=None), \
+                     patch('coc_bot.vision.battle_menu.direct_match_button', return_value=(300,750)), \
+                     patch('coc_bot.vision.battle_menu.home_build_control_visible', return_value=False), \
+                     patch('coc_bot.accounts.startup.unresolved', return_value=pending):
+                    with self.assertRaisesRegex(ValueError, 'home village'):
+                        nav.menu()
+                self.assertEqual(session.app.force_stop.call_count, int(not pending))
+                self.assertEqual(session.app.launch.call_count, int(not pending))
+                nav.input.tap.assert_not_called()
+
     def test_account_handoff_closes_known_army_page_before_using_home_anchors(self):
         from coc_bot.accounts.navigation import AccountNavigator
         nav=AccountNavigator.__new__(AccountNavigator)
-        nav.stop=lambda:False;nav.session=Mock();nav.tap=Mock()
+        nav.stop=lambda:False;nav.session=Mock();nav.tap=Mock();nav.input=Mock()
         frames=[SimpleNamespace(name=n,shape=(1048,1853,3))
                 for n in ('army','army','attack','attack','home','menu')]
         nav.frame=Mock(side_effect=frames)
@@ -321,7 +347,8 @@ class ArmyRecoveryTests(TestCase):
              patch('coc_bot.vision.battle_menu.home_build_control_visible',side_effect=lambda f:f.name=='home'):
             nav.menu()
         self.assertEqual(nav.tap.call_args_list[0].args,((1792,95),))
-        self.assertEqual(nav.tap.call_count,3)
+        nav.input.back.assert_called_once_with()
+        self.assertEqual(nav.tap.call_count,2)
 
 
 class SeasonalRemovalTests(TestCase):

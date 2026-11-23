@@ -95,13 +95,24 @@ def reward_continue_button(frame, *, stop_check=None):
                            (5, 65, 25), (35, 255, 255))
         if float(warm.mean())/255 < .55:
             return None
-    crop = frame[int(h*.86):int(h*.95), int(w*.43):int(w*.59)]
-    if not crop.size:
+    # A storage-overflow notice shifts Continue upwards. Locate the actual
+    # button before reading its label or deciding where to tap.
+    left, top = int(w*.42), int(h*.82)
+    region = frame[top:int(h*.97), left:int(w*.60)]
+    if not region.size:
         return None
-    green = cv2.inRange(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV),
+    green = cv2.inRange(cv2.cvtColor(region, cv2.COLOR_BGR2HSV),
                         (30, 70, 100), (90, 255, 255))
-    if float(green.mean())/255 < .25:
+    contours, _ = cv2.findContours(green, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    buttons = []
+    for contour in contours:
+        x, y, bw, bh = cv2.boundingRect(contour)
+        if (w*.12 < bw < w*.17 and h*.06 < bh < h*.11
+                and cv2.contourArea(contour) > bw*bh*.7):
+            buttons.append((left+x, top+y, bw, bh))
+    if len(buttons) != 1:
         return None
+    x, y, bw, bh = buttons[0]
     title = _white_label(frame, (.40,.27,.62,.32), stop_check)
     resources = {"capitalgold", "gold", "elixir", "darkelixir", "raidmedals",
                  "gems", "buildergold", "builderelixir"}
@@ -114,9 +125,10 @@ def reward_continue_button(frame, *, stop_check=None):
     )
     if not readable:
         return None
-    if "continue" not in _white_label(frame, (.455,.875,.565,.925), stop_check):
+    label = ((x+bw*.10)/w, (y+bh*.18)/h, (x+bw*.90)/w, (y+bh*.77)/h)
+    if "continue" not in _white_label(frame, label, stop_check):
         return None
-    return int(w*.508), int(h*.902)
+    return x+bw//2, y+bh//2
 
 
 def home_build_control_visible(frame):

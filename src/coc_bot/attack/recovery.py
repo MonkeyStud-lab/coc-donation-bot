@@ -428,6 +428,12 @@ def recover_attack(session, *, tracker=None, verify_account=False):
             session.input.tap(*reward, jitter=0)
             session._sleep(1.)
             continue
+        if donation is not None and state['phase'] == 'returning_home':
+            # Multiple earned chests can follow the same completed battle.
+            from coc_bot.progression.home import recover_free_chest, recover_reward_summary
+            if recover_free_chest(donation, frame) or recover_reward_summary(donation, frame):
+                session._sleep(1.)
+                continue
         if (army_confirmation_button(frame, stop_check=stop) is not None or
                 nav.classifier.find_direct_match_button(frame) is not None):
             # Only verified pre-battle controls authorize BACK. Never use the

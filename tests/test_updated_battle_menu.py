@@ -351,6 +351,17 @@ class UpdatedMenuTests(unittest.TestCase):
                 target=reward_continue_button(frame)
                 self.assertEqual(target is not None,len(labels)==2 and labels[1]=='continue')
 
+    def test_continue_follows_raised_reward_button_with_overflow_notice(self):
+        frame = self.reward_frame()
+        frame[:] = (40,90,150)
+        cv2.rectangle(frame,(810,879),(1073,962),(40,220,100),-1)
+        def read(image, bounds, stop):
+            if bounds[1] < .30:
+                return 'darkelixir'
+            return 'continue' if bounds[1]*1048 < 902 and bounds[3]*1048 > 934 else ''
+        with patch('coc_bot.vision.battle_menu._white_label', side_effect=read):
+            self.assertEqual(reward_continue_button(frame), (942,921))
+
     def test_resource_title_and_green_button_without_reward_backdrop_are_rejected(self):
         frame=self.frame()
         cv2.rectangle(frame,(800,905),(1090,995),(40,220,100),-1)

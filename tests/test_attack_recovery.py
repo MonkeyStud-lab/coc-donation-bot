@@ -141,6 +141,16 @@ class RecoveryTests(TestCase):
         self.assertFalse(self.checkpoint.path.exists())
         self.session.input.tap.assert_not_called(); self.session.input.back.assert_not_called()
 
+    def test_pending_return_waits_for_earned_chest_before_confirming_home(self):
+        self.checkpoint.update('returning_home')
+        self.mocks[2].side_effect = [False, True]
+        self.nav.classifier._clan_chat_anchor_visible.side_effect = [False, False, True]
+        with patch('coc_bot.progression.home.recover_free_chest', return_value=True) as chest:
+            self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        chest.assert_called_once()
+        self.tracker.mark_farm_success.assert_called_once()
+        self.session.input.back.assert_not_called()
+
     def test_uncertain_home_confirmation_keeps_guard(self):
         self.mocks[2].return_value=True
         with self.assertRaisesRegex(RecoveryRequired,'anchor'): recover_attack(self.session,tracker=self.tracker)

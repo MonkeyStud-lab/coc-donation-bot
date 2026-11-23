@@ -362,6 +362,24 @@ class UpdatedMenuTests(unittest.TestCase):
         with patch('coc_bot.vision.battle_menu._white_label', side_effect=read):
             self.assertEqual(reward_continue_button(frame), (942,921))
 
+    def test_snack_box_and_delivered_item_require_distinct_native_controls(self):
+        from coc_bot.vision.notices import _reference, free_chest_tap_point, delivered_snack_button
+        image = np.zeros((1048,1853,3), np.uint8)
+        def put(name,x,y):
+            ref = _reference(name)
+            image[y:y+ref.shape[0],x:x+ref.shape[1]] = ref
+        put('snack_pancakes',126,601)
+        put('snack_spoon',1460,575)
+        self.assertIsNone(free_chest_tap_point(image))
+        put('snack_roll',1015,844)
+        self.assertIsNotNone(free_chest_tap_point(image))
+        image[:] = 0
+        put('snack_continue',782,851)
+        self.assertIsNone(delivered_snack_button(image))
+        put('snack_delivered',595,774)
+        self.assertEqual(delivered_snack_button(image), (909,894))
+        self.assertIsNone(free_chest_tap_point(image))
+
     def test_resource_title_and_green_button_without_reward_backdrop_are_rejected(self):
         frame=self.frame()
         cv2.rectangle(frame,(800,905),(1090,995),(40,220,100),-1)

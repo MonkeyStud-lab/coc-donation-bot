@@ -270,7 +270,7 @@ class AccountNavigator:
         self.session.app.launch()
         return True
 
-    def menu(self, *, allow_drawer_restart=True):
+    def menu(self, *, allow_drawer_restart=True, allow_reward_retry=True):
         frame = self.frame()
         nav = self.session.navigator
         # These dialogs can leave menu anchors visible underneath them. Recover
@@ -374,11 +374,14 @@ class AccountNavigator:
                     self.session.app.force_stop()
                     self.check()
                     self.session.app.launch()
-                    return self.menu(allow_drawer_restart=False)
+                    return self.menu(allow_drawer_restart=False, allow_reward_retry=allow_reward_retry)
             raise ValueError('Return to your home village before changing accounts')
         self.tap((round(frame.shape[1]*100/1853), round(frame.shape[0]*112/1048)))
         frame = self.frame()
         if not find(frame, 'my_profile', (.1, .02, .24, .13)) or not find(frame, 'menu_close', (.84, .02, .91, .14)):
+            # A second earned reward can open just after the village reappears.
+            if allow_reward_retry and recover_home_overlay(nav,frame):
+                return self.menu(allow_drawer_restart=allow_drawer_restart, allow_reward_retry=False)
             raise ValueError('Could not open the account menu')
         return frame
 

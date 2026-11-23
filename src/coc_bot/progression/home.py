@@ -55,9 +55,9 @@ def recover_free_chest(nav,frame):
 
 def recover_reward_summary(nav,frame):
     from coc_bot.vision.battle_menu import reward_continue_button
-    from coc_bot.vision.notices import free_reward_skip_button,free_reward_skip_confirm_button,free_chest_skip_button
+    from coc_bot.vision.notices import free_reward_skip_button,free_reward_skip_confirm_button,free_chest_skip_button,delivered_snack_button
     def button(image):
-        return (free_reward_skip_confirm_button(image) or free_reward_skip_button(image)
+        return (delivered_snack_button(image) or free_reward_skip_confirm_button(image) or free_reward_skip_button(image)
                 or free_chest_skip_button(image,nav._stopping)
                 or reward_continue_button(image,stop_check=nav._stopping))
     point=button(frame)

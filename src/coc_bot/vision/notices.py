@@ -68,10 +68,43 @@ def free_reward_skip_button(frame):
     return point
 
 
+def _snack_anchor(image, name, bounds):
+    x0, y0, x1, y1 = bounds
+    ref = _reference(name)
+    if ref is None:
+        return None
+    region = image[y0:y1, x0:x1]
+    _, score, _, (x,y) = cv2.minMaxLoc(cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED))
+    threshold = .94 if name == 'snack_roll' else .98
+    if score < threshold or region[y:y+ref.shape[0], x:x+ref.shape[1]].mean() < ref.mean()*.90:
+        return None
+    return x0+x+ref.shape[1]//2, y0+y+ref.shape[0]//2
+
+
+def snack_box_ready(image):
+    """The earned snack box has a kitchen backdrop and remaining rolling pins."""
+    return all(_snack_anchor(image, name, bounds) for name, bounds in (
+        ('snack_pancakes', (65,550,330,760)), ('snack_spoon', (1390,500,1740,710)),
+        ('snack_roll', (730,816,1105,925))))
+
+
+def delivered_snack_button(frame):
+    if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:
+        return None
+    image = cv2.resize(frame,(1853,1048))
+    if not _snack_anchor(image, 'snack_delivered', (420,738,1420,850)):
+        return None
+    point = _snack_anchor(image, 'snack_continue', (680,817,1160,986))
+    if point:
+        return round(point[0]*frame.shape[1]/1853), round(point[1]*frame.shape[0]/1048)
+
+
 def free_chest_tap_point(frame,stop=None):
     """Already-open reward chest: native hall plus unused hammer and rarity."""
     if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:return None
     image=cv2.resize(frame,(1853,1048))
+    if snack_box_ready(image):
+        return round(frame.shape[1]*.50),round(frame.shape[0]*.54)
     for name,box in [('free_chest_left',(230,260,365,690)),
                      ('free_chest_right',(1325,260,1480,680))]:
         ref=_reference(name)

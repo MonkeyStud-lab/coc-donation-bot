@@ -1,4 +1,5 @@
 """Readable anchors for multiplayer selection, army confirmation and battle."""
+from functools import lru_cache
 import cv2
 import re
 from coc_bot.vision.ocr import read_short_label
@@ -82,11 +83,44 @@ def active_battle_ready(frame, *, stop_check=None, timer_confirmed=False):
     return bool(re.search(r'[oq]veralldamage', damage))
 
 
+@lru_cache(maxsize=1)
+def _delivery_lettering():
+    from coc_bot.vision.notices import _reference
+    reference = _reference('snack_delivered')
+    if reference is not None:
+        return cv2.inRange(reference, (0,0,0), (75,75,75))
+    return None
+
+
+def _delivered_above_button(frame, x, y, bw, bh):
+    # The delivery sentence stays above Continue across reward themes. Match
+    # its dark letter outlines independently of the artwork behind the text.
+    glyphs = _delivery_lettering()
+    if glyphs is None:
+        return False
+    region = frame[max(0,y-round(bh*1.3)):y, max(0,x-bw):x+2*bw]
+    if not region.size:
+        return False
+    outlines = cv2.inRange(region,(0,0,0),(75,75,75))
+    outlines = cv2.GaussianBlur(outlines,(3,3),.7)
+    # The template was captured with a 304-pixel-wide native Continue button.
+    for adjustment in (1, 1.005, .995, 1.01, .99):
+        scale = bw/304 * adjustment
+        template = cv2.resize(glyphs,None,fx=scale,fy=scale)
+        if any(a>b for a,b in zip(template.shape,outlines.shape)):
+            continue
+        template = cv2.GaussianBlur(template,(3,3),.7)
+        if cv2.matchTemplate(outlines,template,cv2.TM_CCOEFF_NORMED).max() >= .80:
+            return True
+    return False
+
+
 def reward_continue_button(frame, *, stop_check=None):
-    """Recognize resource reveals by their backdrop, title and Continue button."""
+    """Find Continue on a known resource reveal or a verified item delivery."""
     h, w = frame.shape[:2]
     # The full-screen reward hall is warm brown on both sides. A resource
     # heading over the home village or a shop card is not a reward reveal.
+    reward_hall = True
     for left, right in ((.02, .22), (.78, .98)):
         side = frame[int(h*.20):int(h*.80), int(w*left):int(w*right)]
         if not side.size:
@@ -94,11 +128,12 @@ def reward_continue_button(frame, *, stop_check=None):
         warm = cv2.inRange(cv2.cvtColor(side, cv2.COLOR_BGR2HSV),
                            (5, 65, 25), (35, 255, 255))
         if float(warm.mean())/255 < .55:
-            return None
+            reward_hall = False
+            break
     # A storage-overflow notice shifts Continue upwards. Locate the actual
     # button before reading its label or deciding where to tap.
-    left, top = int(w*.42), int(h*.82)
-    region = frame[top:int(h*.97), left:int(w*.60)]
+    left, top = int(w*.39), int(h*.78)
+    region = frame[top:int(h*.98), left:int(w*.62)]
     if not region.size:
         return None
     green = cv2.inRange(cv2.cvtColor(region, cv2.COLOR_BGR2HSV),
@@ -107,13 +142,13 @@ def reward_continue_button(frame, *, stop_check=None):
     buttons = []
     for contour in contours:
         x, y, bw, bh = cv2.boundingRect(contour)
-        if (w*.12 < bw < w*.17 and h*.06 < bh < h*.11
+        if (w*.11 < bw < w*.18 and h*.06 < bh < h*.11
                 and cv2.contourArea(contour) > bw*bh*.7):
             buttons.append((left+x, top+y, bw, bh))
     if len(buttons) != 1:
         return None
     x, y, bw, bh = buttons[0]
-    title = _white_label(frame, (.40,.27,.62,.32), stop_check)
+    title = _white_label(frame, (.40,.27,.62,.32), stop_check) if reward_hall else ""
     resources = {"capitalgold", "gold", "elixir", "darkelixir", "raidmedals",
                  "gems", "buildergold", "builderelixir"}
     # Bold lettering can turn Dark Elixir into 'ddrkelixir'. Allow one
@@ -123,10 +158,10 @@ def reward_continue_button(frame, *, stop_check=None):
         and sum(a != b for a, b in zip(title, name)) <= 1
         for name in resources
     )
-    if not readable:
+    if not readable and not _delivered_above_button(frame,x,y,bw,bh):
         return None
     label = ((x+bw*.10)/w, (y+bh*.18)/h, (x+bw*.90)/w, (y+bh*.77)/h)
-    if "continue" not in _white_label(frame, label, stop_check):
+    if _white_label(frame, label, stop_check) != "continue":
         return None
     return x+bw//2, y+bh//2
 

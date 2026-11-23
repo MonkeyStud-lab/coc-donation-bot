@@ -278,9 +278,11 @@ def _relaunch_after_results(session, checkpoint, frame):
     nav = session.attack_nav
 
     def finished(image):
-        return (nav.classify(image, mode=BotMode.ATTACK) == ScreenType.BATTLE_RESULTS
-                and nav.classifier.looks_like_results_side_silhouettes(image)
-                and not battlefield_ready(image, stop_check=stop)
+        from coc_bot.vision.notices import reward_reveal_visible
+        results = (nav.classify(image, mode=BotMode.ATTACK) == ScreenType.BATTLE_RESULTS
+                   and nav.classifier.looks_like_results_side_silhouettes(image))
+        earned_reward = state.get('entered_opponent') is True and reward_reveal_visible(image)
+        return ((results or earned_reward) and not battlefield_ready(image, stop_check=stop)
                 and not active_battle_ready(image, stop_check=stop))
 
     check_stop(stop)
@@ -296,7 +298,7 @@ def _relaunch_after_results(session, checkpoint, frame):
     # repeat it. Preserve the existing attack and camera receipts.
     checkpoint.update(relaunch_attempted=True)
     check_stop(stop)
-    logger.warning('Stuck on finished battle results — relaunching Clash once')
+    logger.warning('Stuck on a verified post-battle screen — relaunching Clash once')
     app = AppController(session.client, session.config, session.capture)
     app.stop_check = stop
     app.force_stop()
@@ -351,6 +353,7 @@ def recover_attack(session, *, tracker=None, verify_account=False):
     frame = None
     previous = None
     previous_at = 0.
+    reload_grace_until = 0.
     returning = state['phase'] in ('returning_home', 'home_confirmed')
     logger.warning('Recovering interrupted attack ({}) — deployment will not be replayed', state['phase'])
     if state['phase']=='aborting_unstarted' and not state.get('deployment_possible'):
@@ -360,6 +363,16 @@ def recover_attack(session, *, tracker=None, verify_account=False):
         check_stop(stop)
         frame = session.capture.screenshot()
         check_stop(stop)
+        if donation is not None and state['phase'] == 'returning_home':
+            reload_point = nav.classifier.find_reload_game_button(frame)
+            if isinstance(reload_point, tuple) and len(reload_point) == 2:
+                fresh = session.capture.screenshot()
+                check_stop(stop)
+                if nav.classifier.find_reload_game_button(fresh) == reload_point:
+                    if donation._dismiss_popup(fresh) is True:
+                        reload_grace_until = time.monotonic() + session.config.game_load_timeout_seconds
+                    session._sleep(1.)
+                continue
         from coc_bot.progression.home import recover_home_bonus
         if donation is not None and recover_home_bonus(donation,frame):
             session._sleep(.6)
@@ -444,6 +457,9 @@ def recover_attack(session, *, tracker=None, verify_account=False):
                 break
             checkpoint.update(attempts=attempts+1)
             session.input.back()
+            session._sleep(1.)
+            continue
+        if time.monotonic() < reload_grace_until:
             session._sleep(1.)
             continue
         if returning:

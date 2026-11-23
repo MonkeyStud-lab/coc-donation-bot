@@ -380,6 +380,23 @@ class UpdatedMenuTests(unittest.TestCase):
         self.assertEqual(delivered_snack_button(image), (909,894))
         self.assertIsNone(free_chest_tap_point(image))
 
+    def test_delivered_item_is_independent_of_its_name_and_reward_theme(self):
+        from pathlib import Path
+        frame = np.zeros((1048,1853,3),np.uint8)
+        strip = cv2.imread(str(Path(__file__).parent/'fixtures/progression/newera-delivered-item.png'))
+        frame[785:982,590:1285] = strip
+        for scale in (1., .75):
+            image = cv2.resize(frame,None,fx=scale,fy=scale)
+            with patch('coc_bot.vision.battle_menu._white_label', return_value='continue'):
+                point = reward_continue_button(image)
+                self.assertIsNotNone(point)
+                self.assertAlmostEqual(point[0]/scale,942,delta=2)
+        with patch('coc_bot.vision.battle_menu._white_label', return_value='buy'):
+            self.assertIsNone(reward_continue_button(frame))
+        frame[785:860] = 0
+        with patch('coc_bot.vision.battle_menu._white_label', return_value='continue'):
+            self.assertIsNone(reward_continue_button(frame))
+
     def test_resource_title_and_green_button_without_reward_backdrop_are_rejected(self):
         frame=self.frame()
         cv2.rectangle(frame,(800,905),(1090,995),(40,220,100),-1)

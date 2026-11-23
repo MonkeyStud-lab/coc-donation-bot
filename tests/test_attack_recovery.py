@@ -202,6 +202,28 @@ class RecoveryTests(TestCase):
         self.session.input.tap.assert_not_called()
         self.session.input.back.assert_not_called()
 
+    def test_unrecognized_reward_in_verified_hall_can_relaunch_once(self):
+        self.checkpoint.update('returning_home', attempts=3, entered_opponent=True)
+        self.nav.classify.return_value = ScreenType.UNKNOWN
+        self.session.config = replace(self.config, game_load_timeout_seconds=2)
+        with patch('coc_bot.vision.notices.reward_reveal_visible', return_value=True), \
+                patch('coc_bot.adb.app.AppController') as app:
+            for _ in range(2):
+                with self.assertRaises(RecoveryRequired):
+                    recover_attack(self.session, tracker=self.tracker)
+        app.return_value.launch.assert_called_once()
+        self.tracker.mark_farm_success.assert_not_called()
+
+    def test_inactivity_reload_does_not_spend_exhausted_unknown_budget_while_loading(self):
+        self.checkpoint.update('returning_home', attempts=3)
+        self.nav.classifier.find_reload_game_button.side_effect = [(200,300),(200,300),None,None]
+        self.nav.donation_nav._dismiss_popup.return_value = True
+        self.mocks[2].side_effect = [False,True]
+        self.nav.classifier._clan_chat_anchor_visible.side_effect = [False,False,True]
+        self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        self.nav.donation_nav._dismiss_popup.assert_called_once()
+        self.tracker.mark_farm_success.assert_called_once()
+
     def test_relaunch_timeout_preserves_receipt_and_does_not_retry(self):
         self.stalled_results()
         self.session.config = replace(self.config, game_load_timeout_seconds=2)

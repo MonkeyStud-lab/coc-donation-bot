@@ -243,6 +243,8 @@ class ProgressionRunner(UpgradeRunner):
         if kind not in ('buildings','research'):
             return super().run(kind,execute=execute,expected=expected)
         state = self.state()
+        if 'held_payment' in state:
+            return {'status':'needs_review','message':'Home upgrades are held for review of an earlier payment'}
         if state.get('pending'):
             if not isinstance(state['pending'],dict):
                 return {'status':'needs_review','message':'Previous upgrade journal is malformed'}

@@ -205,7 +205,7 @@ def remove_selected(importer,target):
     resource=item['currency'];reserve=config.upgrade_gold_reserve if resource=='gold' else config.upgrade_elixir_reserve
     if proof['balances'][resource]-item['cost']<reserve:return {'status':'waiting'}
     ledger_path=config.data_dir/'upgrades/state.json';ledger=read(ledger_path,{})
-    if ledger.get('pending') or p.get('payment'):return {'status':'needs_review'}
+    if 'held_payment' in ledger or ledger.get('pending') or p.get('payment'):return {'status':'needs_review'}
     payment=item|{'kind':'obstacle','phase':'confirming','operation':uuid.uuid4().hex,
                   'balance_before':proof['balances'][resource],'gems_before':proof['gems'],'at':time.time()}
     # Either durable journal alone prevents another purchase after interruption.

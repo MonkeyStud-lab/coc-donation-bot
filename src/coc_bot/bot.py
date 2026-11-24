@@ -638,6 +638,9 @@ class DonationBot:
             return False
         from coc_bot.accounts.store import read, write
         from coc_bot.upgrades.runner import UpgradeRunner, UpgradeReturnUnverified
+        if 'held_payment' in read(self.config.data_dir/'upgrades/state.json', {}):
+            self._visit_reason = 'Home upgrade payment held for review'
+            return False
         maintenance_path = self.config.data_dir / 'upgrades/maintenance.json'
         maintenance = read(maintenance_path, {})
         retry_at = maintenance.get('navigation_retry_at', 0)

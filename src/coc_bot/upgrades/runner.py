@@ -214,10 +214,37 @@ class UpgradeRunner:
             logger.warning('Could not reopen Buildings to verify upgrade: {}', exc)
             return None
 
+    def _confirm_building_debit(self, state, frame, before):
+        """Only the live payment attempt can use the immediate balance and worker deltas."""
+        receipt = state['pending']
+        currency = receipt['currency']
+        cost = receipt['cost']
+        balance = before['balances'].get(currency)
+        free, total = before['availability']
+        if (not self.home_research or currency not in ('gold', 'elixir', 'dark_elixir')
+                or type(cost) is not int or cost <= 0 or type(balance) is not int or balance < cost or free < 1):
+            return False
+        for observation in range(2):
+            if (self.stopped() or self.reader.menu_kind(frame) != 'buildings'
+                    or self.reader.availability(frame, 'buildings') != (free - 1, total)
+                    or self.reader.balances(frame).get(currency) != balance - cost):
+                return False
+            if observation == 0:
+                if self.wait():
+                    return False
+                frame = self.capture.screenshot()
+        state['last_completed'] = state.pop('pending') | {
+            'phase': 'confirmed', 'verified_by': 'builder_and_exact_debit',
+            'balance_before': balance, 'balance_after': balance-cost, 'free_after': free-1}
+        write_json(self.path, state)
+        return True
+
     def run(self, kind, *, execute=False, expected=None):
         if kind not in ('buildings','research','pets'): raise ValueError('Unknown upgrade category')
         if self.stopped(): return {'status':'stopped'}
         state=self.state()
+        if 'held_payment' in state:
+            return {'status':'needs_review','message':'Home upgrades are held for review of an earlier payment'}
         if (type(self) is UpgradeRunner and kind=='buildings' and not state.get('pending')
             and getattr(self.config,'upgrade_lab_priority',False)):
             frame=self.open_menu(kind)
@@ -389,7 +416,8 @@ class UpgradeRunner:
                 return report|{'status':'needs_review','message':'Upgrade tap sent; result is unverified. Automatic retries blocked'}
             detail_open=False
             for attempt in range(3):
-                if self._verify_pending(state,kind,frame):
+                if (self._verify_pending(state,kind,frame) or
+                        kind == 'buildings' and self._confirm_building_debit(state, frame, second)):
                     return report|{'status':'started','message':f'{candidate.name} upgrade is running',
                                    'availability':self.reader.availability(frame,kind)}
                 if self.wait(1.0): break
@@ -399,6 +427,8 @@ class UpgradeRunner:
                         break
                 else:
                     frame=self.capture.screenshot()
+            from coc_bot.runtime.verification import save_frame
+            save_frame(self.config, 'upgrade-timer-unverified', frame)
             return report|{'status':'needs_review','message':'Could not confirm the upgrade timer; no retry will be sent'}
         finally:
             if not self.stopped():

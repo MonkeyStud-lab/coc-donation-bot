@@ -59,6 +59,31 @@ class RotationTests(unittest.TestCase):
         write(ledger, {'last_completed':receipt})
         self.assertEqual(self.rotation.next_account(100), self.other)
 
+    def test_primary_donor_holds_payment_across_restart_without_blocking_rotation(self):
+        from coc_bot.progression.runner import ProgressionRunner
+        from coc_bot.upgrades.runner import UpgradeRunner
+        from coc_bot.vision.screens import ScreenType
+        self.configure()
+        data = self.store.profile(self.main)/'data'
+        cfg = SimpleNamespace(data_dir=data, account_tag=self.main['tag'])
+        receipt = {'at':'start','kind':'buildings','phase':'confirming','name':'Spring Trap',
+                   'cost':1000000,'currency':'gold'}
+        write(data/'upgrades/state.json', {'pending':receipt})
+        fleet = AccountFleet(self.store, RunOptions())
+        fleet.current = Mock(config=cfg)
+        fleet.current.should_stop.return_value = False
+        fleet.current.navigator.classifier.classify.return_value = ScreenType.CLAN_CHAT
+        with patch('coc_bot.vision.battle_menu.home_build_control_visible', return_value=True), \
+             patch('coc_bot.accounts.navigation.verify_session'):
+            self.assertEqual(fleet._hold_upgrade(self.main, self.main, receipt), receipt)
+        for runner_type in (UpgradeRunner, ProgressionRunner):
+            inputs = Mock()
+            runner = runner_type(cfg, Mock(), inputs, Mock())
+            self.assertEqual(runner.state(), {'held_payment':receipt})
+            self.assertEqual(runner.run('buildings',execute=True)['status'], 'needs_review')
+            inputs.tap.assert_not_called()
+        self.assertEqual(RotationStore(self.store).next_account(100), self.other)
+
     def test_round_robin_never_selects_roleless_accounts_or_primary(self):
         self.configure();self.assertEqual(self.rotation.next_account(100)['id'],self.other['id'])
         self.rotation.complete(self.other['id'],100,99)

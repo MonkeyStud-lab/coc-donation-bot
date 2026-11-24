@@ -242,6 +242,8 @@ class AccountFleet:
         config = self.current.config
         if not getattr(config, 'upgrade_buildings_enabled', False) or getattr(config, 'dry_run', False):
             return False
+        if 'held_payment' in read(config.data_dir/'upgrades/state.json', {}):
+            return False
         maintenance = read(config.data_dir / 'upgrades/maintenance.json', {})
         if self.clock() < maintenance.get('navigation_retry_at', 0):
             return False
@@ -268,6 +270,8 @@ class AccountFleet:
     def _research_check_due(self):
         config = self.current.config
         if not getattr(config, 'upgrade_research_enabled', False) or getattr(config, 'dry_run', False):
+            return False
+        if 'held_payment' in read(config.data_dir/'upgrades/state.json', {}):
             return False
         maintenance = read(config.data_dir / 'upgrades/maintenance.json', {})
         if self.clock() < maintenance.get('navigation_retry_at', 0):
@@ -449,8 +453,9 @@ class AccountFleet:
         bot = self.current
         cfg = bot.config
         data = cfg.data_dir
-        receipt = read(data/'upgrades/state.json', {}).get('pending') or {}
-        if (not isinstance(receipt, dict) or account['id'] == main['id'] or 'donating' in account['roles']
+        path = data/'upgrades/state.json'
+        receipt = read(path, {}).get('pending') or {}
+        if (not isinstance(receipt, dict)
                 or cfg.account_tag != account['tag'] or receipt != failed_receipt
                 or receipt.get('kind') not in ('research','buildings','pets')
                 or receipt.get('phase') not in ('confirming','uncertain') or not receipt.get('at')):
@@ -472,6 +477,19 @@ class AccountFleet:
                 return None
         bot.__dict__.pop('_verified_handoff', None)
         verify_session(bot, bot.should_stop)
+        if bot.should_stop():
+            return None
+        if 'donating' in account['roles']:
+            # A donor must stay available for chat. Once safely back Home, move
+            # the exact spending intent to an account-local durable hold.
+            ledger = read(path, {})
+            if ledger.get('pending') != receipt or 'held_payment' in ledger:
+                return None
+            ledger['held_payment'] = ledger.pop('pending')
+            write(path, ledger)
+            logger.warning('Home upgrades held for {} pending review of {}. Donation duty can continue.',
+                           account['nickname'], receipt.get('name'))
+            return receipt
         state = self.rotation.load()
         state['visits'].setdefault(account['id'], {})['held_upgrade_at'] = receipt['at']
         state.pop('donation_detour', None)

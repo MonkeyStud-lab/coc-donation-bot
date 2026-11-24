@@ -262,6 +262,21 @@ class UpgradeRunnerTests(unittest.TestCase):
         self.runner.path.write_text(json.dumps({'pending':pending}))
         return pending
 
+    def test_building_debit_needs_both_worker_and_exact_price_on_two_frames(self):
+        r = self.runner
+        r.reader.menu_kind.return_value = 'buildings'
+        before = {'balances':{'gold':6900625},'availability':(1,5)}
+        receipt = {'kind':'buildings','name':'Spring Trap','cost':1000000,'currency':'gold'}
+        for worker, gold, confirmed in [
+                ((1,5), [5900625]*2, False), ((0,5), [5900626]*2, False),
+                ((0,5), [5900625,None], False), ((0,5), [5900625]*2, True)]:
+            state = {'pending':dict(receipt)}
+            r.reader.availability.return_value = worker
+            r.reader.balances.side_effect = [{'gold':v} for v in gold]
+            self.assertEqual(r._confirm_building_debit(state, 'menu', before), confirmed)
+            self.assertEqual('pending' in state, not confirmed)
+        r.input.tap.assert_not_called()
+
     def test_pending_research_is_reconciled_before_building_preview(self):
         self.save_pending('research','Bowler',1)
         self.runner.reader.active_names.return_value=['bowler']

@@ -23,6 +23,11 @@ def compact(text):
     return re.sub(r"[^a-z]", "", text.lower())
 
 
+def detail_heading(value):
+    # The outlined "Upgrading" on the live Haste Spell dialog doubles its r in OCR.
+    return re.sub(r'^up+gr+ad', 'upgrad', compact(value))
+
+
 PET_NAMES = {compact(name): name for name in (
     'L.A.S.S.I', 'Electro Owl', 'Mighty Yak', 'Unicorn', 'Frosty', 'Diggy',
     'Poison Lizard', 'Phoenix', 'Spirit Fox', 'Angry Jelly', 'Sneezy', 'Greedy Raven',
@@ -192,17 +197,39 @@ class UpgradeReader:
         white=cv2.inRange(hsv,(0,0,200),(180,65,255))
         if red.mean()/255 < .20 or white.mean()/255 < .08:
             return None
-        label=re.sub(r'^up+(?=grad)','up',compact(self.label(frame,(.26,.035,.73,.095))))
+        label=detail_heading(self.label(frame,(.26,.035,.73,.095)))
         if not label.startswith(('upgrade','upgrading')) or 'toleve' not in label:
             return None
         h,w=frame.shape[:2]
         return round(w*.886),round(h*.075)
 
     def running_detail(self, frame, candidate):
-        heading=compact(self.label(frame,(.26,.035,.73,.095)))
+        heading=detail_heading(self.label(frame,(.26,.035,.73,.095)))
         timer=compact(self.label(frame,(.79,.82,.895,.865)))
         return (upgrade_heading(heading,candidate).startswith('upgrading'+compact(candidate.name)+'toleve')
                 and timer=='timeleft' and self.detail_close(frame) is not None)
+
+    def purchase_response(self, frame, kind, candidate, classifier):
+        """Observe the game's response before closing anything or leaving the village."""
+        from coc_bot.attack.search_gold import resource_shortfall_close
+        from coc_bot.vision.battle_menu import home_build_control_visible
+        from coc_bot.vision.screens import ScreenType
+        close = resource_shortfall_close(frame, self.stop)
+        if close:
+            return 'shortfall', close
+        close = self.detail_close(frame)
+        if close:
+            # Some Builder Base readers recognize the original, unpaid dialog
+            # as safe to close. Only an explicit named timer proves "running".
+            return ('running', close) if UpgradeReader.running_detail(self, frame, candidate) else None
+        if classifier.looks_like_blocking_popup(frame):
+            return None
+        if self.menu_kind(frame) == kind:
+            return 'menu', None
+        if (classifier.classify(frame) == ScreenType.HOME and home_build_control_visible(frame)
+                and classifier._open_chat_icon_visible(frame)):
+            return 'home', None
+        return None
 
     def availability(self, frame, kind):
         from coc_bot.upgrades.digits import read_digits

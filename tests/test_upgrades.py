@@ -69,6 +69,15 @@ class UpgradeImageTests(unittest.TestCase):
     """Only isolated game controls are stored, with no account or village data."""
     fixtures=Path(__file__).with_name('fixtures')/'upgrades'
 
+    def test_haste_timer_and_close_survive_doubled_heading_letter(self):
+        frame = cv2.imread(str(self.fixtures/'haste-running-controls.png'))
+        reader = UpgradeReader()
+        candidate = Candidate('Haste Spell',17000,'dark_elixir',(0,0))
+        self.assertEqual(reader.purchase_response(frame,'research',candidate,MagicMock()),
+                         ('running', reader.detail_close(frame)))
+        self.assertIsNotNone(reader.detail_close(frame))
+        self.assertIsNone(reader.purchase_response(frame,'research',Candidate('Freeze Spell',1,'gold',(0,0)),MagicMock()))
+
     def test_discount_reads_payable_price_not_crossed_out_price(self):
         frame=cv2.imread(str(self.fixtures/'discounted-confirmation-controls.png'))
         reader=UpgradeReader()
@@ -246,6 +255,7 @@ class UpgradeRunnerTests(unittest.TestCase):
         self.runner.wait=MagicMock(return_value=False)
         self.runner.open_menu=MagicMock(return_value='frame')
         self.runner.reader=MagicMock()
+        self.runner.reader.purchase_response.return_value = None
         self.runner.reader.menu_kind.return_value='research'
         self.runner.reader.detail_close.return_value=None
         self.runner.reader.running_detail.return_value=False
@@ -403,6 +413,31 @@ class UpgradeRunnerTests(unittest.TestCase):
         self.assertNotIn('pending',self.runner.state())
         self.assertEqual(self.runner.state()['last_completed']['name'],'Bowler')
 
+    def test_clean_menu_or_home_accepts_without_timer_or_balance_proof(self):
+        for screen in ('menu','home'):
+            self.runner.reader.purchase_response.return_value = (screen,None)
+            self.assertEqual(self.runner.run('research',execute=True)['status'],'started')
+            self.assertEqual(self.runner.state()['last_completed']['verified_by'],'purchase_closed_to_'+screen)
+            self.assertNotIn('pending',self.runner.state())
+        self.runner.reader.availability.assert_called_once()
+
+    def test_shortfall_is_rejected_and_only_the_close_button_is_tapped(self):
+        self.runner.reader.purchase_response.side_effect = [None, ('shortfall',(80,10)), ('shortfall',(80,10))]
+        result = self.runner.run('research',execute=True)
+        self.assertEqual(result['status'],'blocked')
+        self.assertEqual(self.runner.state()['last_rejected']['phase'],'rejected')
+        self.assertNotIn('last_completed', self.runner.state())
+        self.assertEqual([c.args for c in self.runner.input.tap.call_args_list],[(10,10),(50,50),(80,10)])
+
+    def test_late_popup_prevents_assuming_success_or_replaying_payment(self):
+        self.runner.reader.purchase_response.side_effect = [('menu',None), None, None, None]
+        self.assertEqual(self.runner.run('research',execute=True)['status'],'needs_review')
+        self.assertIn('pending', self.runner.state())
+        self.runner.reader.active_names.return_value = []
+        self.runner.reader.availability.return_value = (1,1)
+        self.assertEqual(self.runner.run('research',execute=True)['status'],'needs_review')
+        self.assertEqual([c.args for c in self.runner.input.tap.call_args_list],[(10,10),(50,50)])
+
     def test_building_timer_is_verified_after_reopening_a_scrolled_list(self):
         self.item.update(name='Army Camp', cost=750_000, currency='elixir')
         self.report.update(kind='buildings', availability=(2, 3), balances={'elixir': 3_000_000})
@@ -412,7 +447,7 @@ class UpgradeRunnerTests(unittest.TestCase):
         scrolled_after = np.zeros((100, 100, 3), dtype=np.uint8)
         self.runner.open_menu.side_effect = ['selected page', 'reopened top']
         self.runner._building_selection_start = 'top before selection'
-        self.runner.capture.screenshot.side_effect = ['selected page', 'detail', 'detail', scrolled_after]
+        self.runner.capture.screenshot.side_effect = ['selected page', 'detail', 'detail', *[scrolled_after]*4]
         self.runner.reader.menu_kind.return_value = 'buildings'
         self.runner.reader.active_names.side_effect = [['armycamp'], [], ['armycamp', 'armycamp']]
         self.runner.reader.availability.return_value = (1, 3)

@@ -35,6 +35,23 @@ def gold_shortfall_close(frame):
     return _match(frame, 'matchmaking_gold_close', (.67,.25,.74,.365), scales, .96)
 
 
+def resource_shortfall_close(frame, stop=None):
+    """Only dismiss an explicit resource shortfall with the native red X."""
+    from coc_bot.upgrades.vision import compact, text
+    scales = (.98, 1, 1.02)
+    close = _match(frame, 'matchmaking_gold_close', (.67,.25,.74,.365), scales, .96)
+    if not close:
+        return None
+    if _match(frame, 'matchmaking_gold_title', (.32,.265,.68,.355), scales, .96):
+        return close
+    y = close[1] / frame.shape[0]
+    title = compact(text(crop(frame, (.28, y-.035, .67, y+.035)), stop=stop))
+    if any(title == prefix + resource for prefix in ('youneedmore', 'notenough', 'insufficient')
+           for resource in ('gold','elixir','darkelixir','buildergold','builderelixir')):
+        return close
+    return None
+
+
 def gold_bubble(frame):
     # Exclude Home's fixed controls, including the gold HUD and store button.
     return _match(frame, 'home_gold_collection', (.14,.17,.906,.80), (.88,.94,1,1.06,1.12), .96)

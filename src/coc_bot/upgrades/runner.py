@@ -376,6 +376,40 @@ class UpgradeRunner:
             self.input.tap(*confirmation['point'],jitter=0)
             if self.wait(1.0): return {'status':'needs_review','pending':pending}
             frame=self.capture.screenshot()
+            response = self.reader.purchase_response(frame, kind, candidate, self.nav.classifier)
+            saw_response = response is not None
+            saw_shortfall = response is not None and response[0] == 'shortfall'
+            for _ in range(3):
+                if self.wait(.7):
+                    return {'status':'needs_review','pending':pending}
+                frame = self.capture.screenshot()
+                current = self.reader.purchase_response(frame, kind, candidate, self.nav.classifier)
+                if current is not None:
+                    saw_response = True
+                    saw_shortfall |= current[0] == 'shortfall'
+                    if current == response and (not saw_shortfall or current[0] == 'shortfall'):
+                        break
+                response = current
+            else:
+                if saw_response:
+                    return report|{'status':'needs_review','message':'Post-purchase screen changed before settlement'}
+            if response is not None:
+                outcome, close = response
+                rejected = outcome == 'shortfall'
+                receipt = state.pop('pending') | {
+                    'phase': 'rejected' if rejected else 'confirmed',
+                    'verified_by': {'shortfall':'resource_shortfall_popup','running':'running_detail',
+                                    'menu':'purchase_closed_to_menu','home':'purchase_closed_to_home'}[outcome]}
+                state['last_rejected' if rejected else 'last_completed'] = receipt
+                write_json(self.path, state)
+                detail_open = False
+                if close and not self.stopped():
+                    self.input.tap(*close, jitter=0)
+                    self.wait()
+                if rejected:
+                    return report|{'status':'blocked','message':'Game declined the upgrade: insufficient resources'}
+                return report|{'status':'started','message':f'{candidate.name} purchase accepted ({outcome})',
+                               'availability':self.reader.availability(frame,kind) if outcome=='menu' else None}
             if (self.reader.running_detail(frame,candidate) or
                     kind=='pets' and self.reader.detail_close(frame) is not None):
                 # Starting research leaves a details dialog open. Only close its

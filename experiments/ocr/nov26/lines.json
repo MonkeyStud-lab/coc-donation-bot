@@ -1,0 +1,498 @@
+[
+  {
+    "image": "crops/00-gold.png",
+    "session": "20261124_190213_809d5896",
+    "source": "sessions/20261124_190213_809d5896/000002.png",
+    "box": [
+      1436,
+      29,
+      1775,
+      87
+    ],
+    "field": "balance",
+    "text": "3875328",
+    "sha256": "876b7cfb345343b12128e6420f75a7a6369852407102b6f4c057bac777ecf561",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/00-elixir.png",
+    "session": "20261124_190213_809d5896",
+    "source": "sessions/20261124_190213_809d5896/000002.png",
+    "box": [
+      1584,
+      107,
+      1775,
+      147
+    ],
+    "field": "balance",
+    "text": "2346268",
+    "sha256": "014a78da93ed84e0994a5e9b738566e96604c187f63f091a75595288d96c91ea",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/00-dark_elixir.png",
+    "session": "20261124_190213_809d5896",
+    "source": "sessions/20261124_190213_809d5896/000002.png",
+    "box": [
+      1603,
+      179,
+      1775,
+      219
+    ],
+    "field": "balance",
+    "text": "327479",
+    "sha256": "e91d1af110ea11d61436d9cca336eeac0386e8bf70264f8f2b612e4732262e16",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/02-gold.png",
+    "session": "20261125_083932_71f48d48",
+    "source": "sessions/20261125_083932_71f48d48/000101.png",
+    "box": [
+      1436,
+      29,
+      1775,
+      87
+    ],
+    "field": "balance",
+    "text": "3755141",
+    "sha256": "c933a96f4b80718d7a8df954b4773316ae043b1f210b72aa9a963df93a4a30e7",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/02-elixir.png",
+    "session": "20261125_083932_71f48d48",
+    "source": "sessions/20261125_083932_71f48d48/000101.png",
+    "box": [
+      1584,
+      107,
+      1775,
+      147
+    ],
+    "field": "balance",
+    "text": "2166320",
+    "sha256": "f31e314dd41c5af516c8e8287f96ea6f73ce10b9e4c92ef88c88513223b1011d",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/02-dark_elixir.png",
+    "session": "20261125_083932_71f48d48",
+    "source": "sessions/20261125_083932_71f48d48/000101.png",
+    "box": [
+      1603,
+      179,
+      1775,
+      219
+    ],
+    "field": "balance",
+    "text": "323312",
+    "sha256": "bab7ca42c98e0a3bd07c01cc3adea0c5c8db5f34cfdf543cc66075c72a48d48b",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/03-gold.png",
+    "session": "20261125_105048_13e4bb24",
+    "source": "sessions/20261125_105048_13e4bb24/000088.png",
+    "box": [
+      1436,
+      29,
+      1775,
+      87
+    ],
+    "field": "balance",
+    "text": "3746641",
+    "sha256": "3dce6462f42f63af85dad551b1dc421c943112282bb83459bd585272f7846a32",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/04-gold.png",
+    "session": "20261125_130433_5e89e778",
+    "source": "sessions/20261125_130433_5e89e778/029253.png",
+    "box": [
+      1436,
+      29,
+      1775,
+      87
+    ],
+    "field": "balance",
+    "text": "3738141",
+    "sha256": "c280095111ac4139131139b70cd1cdf50e0aaa130b3712f7b014aefe21d1d326",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/13-gold.png",
+    "session": "20261126_043353_e07f215a",
+    "source": "sessions/20261126_043353_e07f215a/000037.png",
+    "box": [
+      1436,
+      29,
+      1775,
+      87
+    ],
+    "field": "balance",
+    "text": "3734741",
+    "sha256": "b6ebe4a9b34e1f5f7d5b3d1adb3d92b6fe87e078b8e1de59d321a0e204e0f1cc",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/16-gold.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000001.png",
+    "box": [
+      1436,
+      29,
+      1775,
+      87
+    ],
+    "field": "balance",
+    "text": "3211881",
+    "sha256": "1ed2e2016475b9ebfa900ef0a5474120e8235f827589d4e34e5a8630a13ee6d8",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/16-elixir.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000001.png",
+    "box": [
+      1584,
+      107,
+      1775,
+      147
+    ],
+    "field": "balance",
+    "text": "1863040",
+    "sha256": "dcb5ea5a927a27e78d3a23a7f035a613b70a977ed50041033c8152c251af7e52",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/16-dark_elixir.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000001.png",
+    "box": [
+      1603,
+      179,
+      1775,
+      219
+    ],
+    "field": "balance",
+    "text": "313312",
+    "sha256": "3a52bb1110299f4d97738e226efae822bc24641dfda8aac4cd945d68e77db362",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/20-gold.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000114.png",
+    "box": [
+      1436,
+      29,
+      1775,
+      87
+    ],
+    "field": "balance",
+    "text": "3869493",
+    "sha256": "e5a17dcd175f849258ff5ad90eb247dd11da70689e13aaea95b195bf4006af5f",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/20-elixir.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000114.png",
+    "box": [
+      1584,
+      107,
+      1775,
+      147
+    ],
+    "field": "balance",
+    "text": "2553539",
+    "sha256": "fa0efc929c4ca19212ba881aa267260d6eba95edd465c800ec68d33a717984b9",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/20-dark_elixir.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000114.png",
+    "box": [
+      1603,
+      179,
+      1775,
+      219
+    ],
+    "field": "balance",
+    "text": "319117",
+    "sha256": "fc395aa5286903b5aa76a3839745db3c8a2eb094fbf6e5a91b026c2e4f1bdae6",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/18-gold.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000099.png",
+    "box": [
+      1436,
+      29,
+      1775,
+      87
+    ],
+    "field": "balance",
+    "text": null,
+    "sha256": "10bfc2de48a71fe113186bb4520cc1f78fc6a839497a74ad1ee9cdb4d90aea84",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/18-elixir.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000099.png",
+    "box": [
+      1584,
+      107,
+      1775,
+      147
+    ],
+    "field": "balance",
+    "text": null,
+    "sha256": "ddfce83bf0cb6a4404fcb03815897b2bde951d20fd53838b2ae8a37b6dad283d",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/18-dark_elixir.png",
+    "session": "20261126_093528_f62018c1",
+    "source": "sessions/20261126_093528_f62018c1/000099.png",
+    "box": [
+      1603,
+      179,
+      1775,
+      219
+    ],
+    "field": "balance",
+    "text": null,
+    "sha256": "9807b24ac9c7735b339123eeb8669909f40928fe63a7108c017f3f67776d2ff5",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/08-0.png",
+    "session": "20261125_130433_5e89e778",
+    "source": "sessions/20261125_130433_5e89e778/039992.png",
+    "box": [
+      94,
+      128,
+      257,
+      166
+    ],
+    "field": "loot",
+    "text": "783298",
+    "sha256": "2034cf2f53024cd07ffd5782e6c2e67cf78c35a2aaf56a8f753e9c634a9c83de",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/08-1.png",
+    "session": "20261125_130433_5e89e778",
+    "source": "sessions/20261125_130433_5e89e778/039992.png",
+    "box": [
+      94,
+      186,
+      257,
+      225
+    ],
+    "field": "loot",
+    "text": "845847",
+    "sha256": "4270e988c08254e2fd857d09e0018e2afad26232e129991958c75deea0c2a092",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/08-2.png",
+    "session": "20261125_130433_5e89e778",
+    "source": "sessions/20261125_130433_5e89e778/039992.png",
+    "box": [
+      94,
+      248,
+      257,
+      287
+    ],
+    "field": "loot",
+    "text": "5982",
+    "sha256": "d44aaaa178dd0d526e7e9fd6e4588d0b7d6186ccaca248ddedc786eeb4a54473",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/13-0.png",
+    "session": "20261126_043353_e07f215a",
+    "source": "sessions/20261126_043353_e07f215a/000037.png",
+    "box": [
+      94,
+      128,
+      257,
+      166
+    ],
+    "field": "loot",
+    "text": "1507067",
+    "sha256": "0416620b9f899f17d69398f20e9b2c8db7a3c851cd0ef5d5d76f844691801b7f",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/13-1.png",
+    "session": "20261126_043353_e07f215a",
+    "source": "sessions/20261126_043353_e07f215a/000037.png",
+    "box": [
+      94,
+      186,
+      257,
+      225
+    ],
+    "field": "loot",
+    "text": "1508079",
+    "sha256": "c1f4c48419d64de6c77813441111e88208dec9c560d80482300b30493d045ad0",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/13-2.png",
+    "session": "20261126_043353_e07f215a",
+    "source": "sessions/20261126_043353_e07f215a/000037.png",
+    "box": [
+      94,
+      248,
+      257,
+      287
+    ],
+    "field": "loot",
+    "text": "8193",
+    "sha256": "7c9356688fd2f8edca66abceb96f3066d53eab03974b29d93f7d379617308ffa",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/21-heroes.png",
+    "session": "20261125_040249_f5e9d8a8",
+    "source": "sessions/20261125_040249_f5e9d8a8/000027.png",
+    "box": [
+      74,
+      215,
+      144,
+      256
+    ],
+    "field": "capacity",
+    "text": "4/4",
+    "sha256": "ead899a66dcd84da90b58f35ce6d9238b3495f1b0a63d021e56428ead1070ed7",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/21-troops.png",
+    "session": "20261125_040249_f5e9d8a8",
+    "source": "sessions/20261125_040249_f5e9d8a8/000027.png",
+    "box": [
+      837,
+      219,
+      963,
+      266
+    ],
+    "field": "capacity",
+    "text": "330/352",
+    "sha256": "2cad1ca0398b81f7699a1cc930247643783a9a5055201d1351c84d4ba7001367",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/21-siege.png",
+    "session": "20261125_040249_f5e9d8a8",
+    "source": "sessions/20261125_040249_f5e9d8a8/000027.png",
+    "box": [
+      1500,
+      477,
+      1557,
+      529
+    ],
+    "field": "capacity",
+    "text": "1/3",
+    "sha256": "de4c90536cfd01ef6d0966e34217f36997357d69766d4b61ad7aeda3834abb49",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/21-castle-siege.png",
+    "session": "20261125_040249_f5e9d8a8",
+    "source": "sessions/20261125_040249_f5e9d8a8/000027.png",
+    "box": [
+      1158,
+      750,
+      1220,
+      800
+    ],
+    "field": "capacity",
+    "text": "2/2",
+    "sha256": "4c943ccf476746992fd0120fa74ff4a4707fd49b613f247e301ebc4dca6ea76e",
+    "split": "train",
+    "review": "visual"
+  },
+  {
+    "image": "crops/07-spells.png",
+    "session": "20261125_130433_5e89e778",
+    "source": "sessions/20261125_130433_5e89e778/039987.png",
+    "box": [
+      852,
+      477,
+      927,
+      530
+    ],
+    "field": "capacity",
+    "text": "10/11",
+    "sha256": "99a21811a50eae46da5f2c5e02e2b864d5d0b61bd19c3cd672289ef947992809",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/07-castle-spells.png",
+    "session": "20261125_130433_5e89e778",
+    "source": "sessions/20261125_130433_5e89e778/039987.png",
+    "box": [
+      1028,
+      750,
+      1094,
+      800
+    ],
+    "field": "capacity",
+    "text": "3/4",
+    "sha256": "1008787a802ce03e6da69fa278207ff6e3d6a9c6ff882bb9c7f0a34ebf0b6690",
+    "split": "test",
+    "review": "visual"
+  },
+  {
+    "image": "crops/07-castle-troops.png",
+    "session": "20261125_130433_5e89e778",
+    "source": "sessions/20261125_130433_5e89e778/039987.png",
+    "box": [
+      853,
+      750,
+      939,
+      800
+    ],
+    "field": "capacity",
+    "text": "0/55",
+    "sha256": "803d468b517012511c6d6e6b753b11548caebc4ee1e4db3ec078bd0d8f016f43",
+    "split": "test",
+    "review": "visual"
+  }
+]

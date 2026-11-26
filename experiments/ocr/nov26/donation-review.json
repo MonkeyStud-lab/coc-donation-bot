@@ -1,0 +1,92 @@
+[
+  {
+    "image": "crops/donor-0-chat_request.png",
+    "source": "sessions/20261112_001430_dd9a4c77/000026.png",
+    "session": "20261112_001430_dd9a4c77",
+    "field": "chat_request",
+    "text": "20/20",
+    "box": [
+      157,
+      820,
+      276,
+      870
+    ],
+    "context": "foreground",
+    "sha256": "fecd2cc6dd992bc4d89aae53022fe26dc2c46c2b52ce9099715504753a55a14a"
+  },
+  {
+    "image": "crops/donor-1-chat_request.png",
+    "source": "sessions/20261112_012951_5070a535/000019.png",
+    "session": "20261112_012951_5070a535",
+    "field": "chat_request",
+    "text": "0/20",
+    "box": [
+      157,
+      820,
+      276,
+      870
+    ],
+    "context": "covered",
+    "sha256": "6c64b6b5ebbec3121c8f689e89805d83304f34332a8627f5f29cfe2b06c776a0"
+  },
+  {
+    "image": "crops/donor-1-panel_header.png",
+    "source": "sessions/20261112_012951_5070a535/000019.png",
+    "session": "20261112_012951_5070a535",
+    "field": "panel_header",
+    "text": "0/40",
+    "box": [
+      938,
+      394,
+      1042,
+      455
+    ],
+    "context": "foreground",
+    "sha256": "c7b24d652f79df41ece52f9c1aeac4697e5a5050dfc42ed4dfe81c5d37730599"
+  },
+  {
+    "image": "crops/donor-2-chat_request.png",
+    "source": "sessions/20261123_024908_905f56f5/000006.png",
+    "session": "20261123_024908_905f56f5",
+    "field": "chat_request",
+    "text": "0/20",
+    "box": [
+      157,
+      820,
+      276,
+      870
+    ],
+    "context": "covered",
+    "sha256": "a0d109931858fd7124cc570f3cada2490828a96285851855eeffec92177d5331"
+  },
+  {
+    "image": "crops/donor-2-panel_header.png",
+    "source": "sessions/20261123_024908_905f56f5/000006.png",
+    "session": "20261123_024908_905f56f5",
+    "field": "panel_header",
+    "text": "0/40",
+    "box": [
+      938,
+      394,
+      1042,
+      455
+    ],
+    "context": "foreground",
+    "sha256": "3d76b81f91c890c85b5093a20a09ecafd12e37c6ff91ffb043e2f71f5bb80964"
+  },
+  {
+    "image": "crops/donor-3-chat_request.png",
+    "source": "sessions/20261123_024908_905f56f5/000013.png",
+    "session": "20261123_024908_905f56f5",
+    "field": "chat_request",
+    "text": "20/20",
+    "box": [
+      157,
+      820,
+      276,
+      870
+    ],
+    "context": "foreground",
+    "sha256": "7547b9da4c4b594afa52c040e83af33514a18f4c32c77e4f170d8d3b39a44953"
+  }
+]

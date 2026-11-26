@@ -301,6 +301,14 @@ class AccountsTests(TestCase):
                 with patch('coc_bot.runtime.processes.run_process',return_value=SimpleNamespace(stdout='#UGLRLYL',returncode=0)):
                     self.assertEqual(read_tag(frame,(0,0,1,1),cyan=cyan),'#U8GL8RLYL')
 
+    def test_settings_distinguishes_zero_and_q_even_when_line_ocr_swaps_them(self):
+        from coc_bot.accounts.navigation import read_tag
+        frame = cv2.imread(str(Path(__file__).parent/'fixtures/accounts/tag-king-war-cyan.png'))
+        for line in ('#QVCPPPQ8R', '#0VCPPP08R'):
+            with self.subTest(line=line), patch('coc_bot.runtime.processes.run_process',
+                                                return_value=Mock(stdout=line)):
+                self.assertEqual(read_tag(frame, (0,0,1,1), cyan=True), '#QVCPPP08R')
+
     def test_additional_glyph_shapes_survive_deleted_digits_and_unknown_single_glyph_ocr(self):
         from coc_bot.accounts.navigation import read_tag
         from types import SimpleNamespace

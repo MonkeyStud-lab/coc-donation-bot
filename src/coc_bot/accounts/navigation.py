@@ -103,7 +103,16 @@ def read_tag(frame, box, stop=None, *, cyan=False):
         raw = (result.stdout or '').strip().replace(' ', '')
         # Deleted characters cannot pass simply because the shortened tag is valid.
         match = re.fullmatch(r'#?([0289PYLQGRJCUV]{5,15})', raw)
-        if match and len(match[1])+1==len(boxes):return tag('#'+match[1])
+        if match and len(match[1])+1==len(boxes):
+            letters = list(match[1])
+            for i, (letter, (x, y, w, h)) in enumerate(zip(letters, boxes[1:])):
+                if letter in '0Q':
+                    # Whole-line OCR can swap these even with the right length.
+                    # Use an independently matched glyph, never the expected tag.
+                    visual = _font_character(mask[y:y+h, x:x+w])
+                    if visual in ('0', 'Q'):
+                        letters[i] = visual
+            return tag('#'+''.join(letters))
         characters=[]
         for x,y,w,h in boxes:
             if stop and stop():return None

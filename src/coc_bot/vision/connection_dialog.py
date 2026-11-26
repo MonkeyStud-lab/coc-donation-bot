@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=6)
 def _anchor(name):
     return cv2.imread(str(Path(__file__).with_name('assets')/('connection_'+name+'.png')),cv2.IMREAD_GRAYSCALE)
 
@@ -17,9 +17,17 @@ def connection_retry_button(frame):
     canvas=cv2.resize(frame,(1853,1048))
     gray=cv2.cvtColor(canvas,cv2.COLOR_BGR2GRAY)
     region=gray[350:660,400:1460]
+    for prefix in ('','compact_'):
+        point=_find_action(canvas,region,prefix)
+        if point is not None:
+            return round(point[0]*w/1853),round(point[1]*h/1048)
+    return None
+
+
+def _find_action(canvas,region,prefix):
     matches=[]
     for name in ('title','message','retry'):
-        template=_anchor(name)
+        template=_anchor(prefix+name)
         if template is None:return None
         _,score,_,point=cv2.minMaxLoc(cv2.matchTemplate(region,template,cv2.TM_CCOEFF_NORMED))
         if score<.94:return None
@@ -29,7 +37,7 @@ def connection_retry_button(frame):
     action=cv2.cvtColor(canvas[ry:ry+rh,rx:rx+rw],cv2.COLOR_BGR2HSV)
     cyan=cv2.inRange(action,(75,60,170),(110,255,255))
     if np.count_nonzero(cyan)/cyan.size<.04:return None
-    return round((rx+rw/2)*w/1853),round((ry+rh/2)*h/1048)
+    return rx+rw/2,ry+rh/2
 
 
 def recover_connection_error(nav,frame):

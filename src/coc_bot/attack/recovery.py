@@ -349,6 +349,8 @@ def recover_attack(session, *, tracker=None, verify_account=False):
     from coc_bot.vision.battle_menu import (home_build_control_visible, army_confirmation_button,
                                           battlefield_ready, active_battle_ready, reward_continue_button)
     from coc_bot.attack.planned_farmer import restore_camera
+    from coc_bot.vision.connection_dialog import recover_connection_error
+    from coc_bot.vision.opponent_search import search_return_button
     deadline = time.monotonic()+240
     frame = None
     previous = None
@@ -363,6 +365,24 @@ def recover_attack(session, *, tracker=None, verify_account=False):
         check_stop(stop)
         frame = session.capture.screenshot()
         check_stop(stop)
+        if state['phase'] == 'matchmaking' and not state.get('deployment_possible'):
+            if donation is not None and recover_connection_error(donation, frame):
+                reload_grace_until = time.monotonic() + session.config.game_load_timeout_seconds
+                session._sleep(1.)
+                continue
+            target = search_return_button(frame)
+            if target is not None:
+                if not state.get('search_cancel_sent'):
+                    fresh = session.capture.screenshot()
+                    check_stop(stop)
+                    if search_return_button(fresh) == target:
+                        checkpoint.update(search_cancel_sent=True)
+                        state['search_cancel_sent'] = True
+                        session.input.tap(*target, jitter=0)
+                        logger.info('Timed-out opponent search — returning Home before deployment')
+                        reload_grace_until = time.monotonic() + session.config.game_load_timeout_seconds
+                session._sleep(1.)
+                continue
         if donation is not None and state['phase'] == 'returning_home':
             reload_point = nav.classifier.find_reload_game_button(frame)
             if isinstance(reload_point, tuple) and len(reload_point) == 2:

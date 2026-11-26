@@ -476,6 +476,8 @@ class AttackNavigator:
 
     def wait_for_battle(self, timeout: float | None = None) -> bool:
         from coc_bot.attack.search_gold import collect_search_gold, gold_shortfall_close
+        from coc_bot.vision.opponent_search import search_return_button
+        from coc_bot.vision.connection_dialog import connection_retry_button
         from coc_bot.vision.battle_menu import army_confirmation_button, home_build_control_visible
 
         self.match_failure_reason = None
@@ -492,6 +494,16 @@ class AttackNavigator:
                 logger.info("wait_for_battle: stop requested — aborting")
                 return False
             frame = self.capture.screenshot()
+            if search_return_button(frame) is not None:
+                last_screen = 'matchmaking'
+                home_frames = 0
+                if self._sleep(.6):
+                    return False
+                continue
+            if connection_retry_button(frame) is not None:
+                self.match_failure_reason = 'Connection lost while searching for an opponent'
+                self._save_matchmaking_frame(frame, 'connection-lost')
+                return False
             army_button = army_confirmation_button(frame, stop_check=self.stop_check)
             if self._stopping():
                 return False

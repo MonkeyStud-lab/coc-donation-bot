@@ -141,6 +141,30 @@ class RecoveryTests(TestCase):
         self.assertFalse(self.checkpoint.path.exists())
         self.session.input.tap.assert_not_called(); self.session.input.back.assert_not_called()
 
+    def test_exhausted_search_can_cancel_once_then_verify_home_without_farm_credit(self):
+        self.checkpoint.update('matchmaking', deployment_possible=False, attempts=3)
+        search = cv2.imread(str(Path(__file__).parent/'fixtures/accounts/searching-opponents.png'))
+        self.session.capture.screenshot.side_effect = [search, search, search, self.frame, self.frame]
+        self.mocks[2].return_value = True
+        self.nav.classifier._clan_chat_anchor_visible.side_effect = [False, True]
+        self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        self.session.input.tap.assert_called_once_with(54, 401, jitter=0)
+        self.tracker.mark_farm_success.assert_not_called()
+
+    def test_search_return_requires_both_visible_anchors_on_fresh_frame(self):
+        from coc_bot.vision.opponent_search import search_return_button
+        search = cv2.imread(str(Path(__file__).parent/'fixtures/accounts/searching-opponents.png'))
+        for rows in (slice(210, 280), slice(340, 450)):
+            changed = search.copy()
+            changed[rows] = 0
+            self.assertIsNone(search_return_button(changed))
+        self.assertIsNone(search_return_button((search*.4).astype(np.uint8)))
+        self.checkpoint.update('matchmaking', deployment_possible=False, attempts=3)
+        self.session.capture.screenshot.side_effect = [search, self.frame, self.frame]
+        with self.assertRaises(RecoveryRequired):
+            recover_attack(self.session, tracker=self.tracker)
+        self.session.input.tap.assert_not_called()
+
     def test_pending_return_waits_for_earned_chest_before_confirming_home(self):
         self.checkpoint.update('returning_home')
         self.mocks[2].side_effect = [False, True]

@@ -10,6 +10,12 @@ ROOT=Path(__file__).parent/'fixtures/accounts'
 
 
 class ConnectionDialogTests(TestCase):
+    def test_compact_connection_lost_dialog(self):
+        frame=cv2.imread(str(ROOT/'connection-compact.png'))
+        self.assertEqual(connection_retry_button(frame),(591,548))
+        frame[534:562,551:631]=0
+        self.assertIsNone(connection_retry_button(frame))
+
     def frame(self):return cv2.imread(str(ROOT/'connection-error.png'))
 
     def test_actual_native_error_and_scaled_frames(self):

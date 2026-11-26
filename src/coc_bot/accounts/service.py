@@ -1,6 +1,6 @@
 """Accounts use the controller's ownership and cancellation, never a second bot."""
 from coc_bot.accounts.store import AccountStore, roles
-from coc_bot.accounts.navigation import AccountNavigator
+from coc_bot.accounts.navigation import AccountNavigator, saved_switch
 from coc_bot.runtime.device_lease import DeviceLease
 
 
@@ -59,7 +59,7 @@ class Accounts:
                     elif action == 'verify':
                         pending=self.store.load().get('pending')
                         finishing=bool(pending and pending['kind']=='switch')
-                        identity=(nav.switch(self.store.account(pending['target'])) if finishing else nav.identity())
+                        identity=(saved_switch(nav, self.store, resume=True) if finishing else nav.identity())
                         self.store.complete(identity['tag'],hall=identity.get('hall'))
                         if not finishing:nav.button('menu_close', (.84, .02, .91, .14))
                     else:
@@ -67,7 +67,7 @@ class Accounts:
                         if action == 'add':
                             nav.chooser()
                             return {'accounts': True, 'message': 'Sign in through Live view, return to the home village, and release control. Then choose tasks and press Save and verify account.'}
-                        identity = nav.switch(self.store.account(target))
+                        identity = saved_switch(nav, self.store)
                         self.store.complete(identity['tag'],hall=identity.get('hall'))
                     self.service._finished_generation = -1
                     account=self.store.account()

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock,patch
 import numpy as np
 
-from coc_bot.accounts.navigation import AccountNavigator,verify_session
+from coc_bot.accounts.navigation import AccountNavigator,SwitchNotReady,saved_switch,verify_session
 from coc_bot.accounts.handoff import VerifiedHandoff
 from coc_bot.runtime.device_lease import DeviceLease
 
@@ -63,6 +63,48 @@ class AccountSpeedTests(unittest.TestCase):
             n.session.navigator=Mock()
             with self.assertRaisesRegex(ValueError,'different account'):n.switch({'selector':'Target','tag':'#PYLQG'})
         n.button.assert_not_called()
+
+    def test_interrupted_switch_reconciles_the_live_tag_before_any_retry(self):
+        store = Mock()
+        store.load.return_value = {'active':'a','pending':{'kind':'switch','previous':'a','target':'b'}}
+        accounts = {key:{'id':key,'tag':'#'+key,'nickname':key} for key in 'ab'}
+        store.account.side_effect = accounts.get
+        for live_tag, selections in [('#a',2), ('#b',1), ('#c',1)]:
+            with self.subTest(live_tag=live_tag):
+                nav = Mock()
+                nav.switch.side_effect = [SwitchNotReady('loading'), {'tag':'#b'}]
+                nav.identity.return_value = {'tag':live_tag}
+                if live_tag == '#c':
+                    with self.assertRaisesRegex(ValueError, 'Unexpected village'):
+                        saved_switch(nav, store)
+                else:
+                    self.assertEqual(saved_switch(nav, store)['tag'], '#b')
+                nav.identity.assert_called_once_with(accounts['b'])
+                self.assertEqual(nav.switch.call_count, selections)
+
+    def test_loading_relaunch_requires_stable_frames_clear_journals_and_only_runs_once(self):
+        nav = self.nav()
+        nav.session.navigator = Mock()
+        nav.session.app = Mock()
+        nav.switch_profiles = (Mock(), ('a','b'))
+        nav.switch_restart_safe = Mock(return_value=False)
+        classifier = nav.session.navigator.classifier
+        classifier.looks_like_live_replay.return_value = False
+        classifier._template_visible.return_value = True
+        frame = nav.frame()
+        with patch('coc_bot.accounts.navigation.time.monotonic', side_effect=[0, 46, 48, 100, 160]):
+            self.assertTrue(nav.waiting_for_switch(frame))
+            nav.waiting_for_switch(frame)
+            nav.session.app.force_stop.assert_not_called()
+            nav.switch_restart_safe.return_value = True
+            changed = np.full_like(frame, 255)
+            nav.waiting_for_switch(changed)
+            nav.session.app.force_stop.assert_not_called()
+            nav.capture.screenshot.return_value = changed
+            nav.waiting_for_switch(changed)
+            nav.waiting_for_switch(changed)
+        nav.session.app.force_stop.assert_called_once()
+        nav.session.app.launch.assert_called_once()
 
     def test_stop_prevents_cached_chooser_reads_and_cached_button_taps(self):
         n=self.nav();n.stop=lambda:True

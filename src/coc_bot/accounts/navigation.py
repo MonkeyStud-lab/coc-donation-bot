@@ -220,6 +220,40 @@ def picker_rows(frame, stop=None, *, include_game_name=True):
     return sorted(result, key=lambda r: r['point'][1])
 
 
+class SwitchNotReady(ValueError):
+    """The selected village has not reached a verifiable screen."""
+
+
+def saved_switch(nav, store, *, resume=False):
+    state = store.load()
+    pending = state.get('pending') or {}
+    if (pending.get('kind') != 'switch' or not pending.get('target')
+            or not pending.get('previous') or pending['previous'] != state['active']):
+        raise ValueError('No valid saved switch to resume')
+    previous = store.account(pending['previous'])
+    target = store.account(pending['target'])
+    if not previous or not target:
+        raise ValueError('A saved switch account disappeared')
+    nav.switch_profiles = (store, (previous['id'], target['id']))
+    if not resume:
+        try:
+            return nav.switch(target)
+        except SwitchNotReady as exc:
+            logger.warning('Account switch interrupted: {}; checking the loaded village', exc)
+    nav.check()
+    nav.session.navigator.classifier.arm_live_replay_watch()
+    identity = nav.identity(target)
+    nav.check()
+    if identity['tag'] == target['tag']:
+        logger.info('Saved switch destination already verified: {}', target['nickname'])
+        nav.button('menu_close', (.84, .02, .91, .14))
+        return identity
+    if identity['tag'] != previous['tag']:
+        raise ValueError(f"Unexpected village {identity['tag']} during saved switch; selection paused")
+    logger.info('Previous village verified; selecting {} once', target['nickname'])
+    return nav.switch(target)
+
+
 class AccountNavigator:
     def __init__(self, session, stop=lambda: False):
         self.session, self.stop = session, stop
@@ -259,7 +293,7 @@ class AccountNavigator:
         from coc_bot.vision.notices import stalled_season_bank_visible
         if elapsed<30 or self.__dict__.get('_season_bank_relaunched') or not stalled_season_bank_visible(frame):return False
         from coc_bot.accounts.startup import unresolved
-        if unresolved(self.session.config):return False
+        if unresolved(self.session.config) or not self.switch_restart_safe():return False
         self.check()
         if not stalled_season_bank_visible(self.frame()):return False
         self.check()
@@ -268,6 +302,51 @@ class AccountNavigator:
         self.session.app.force_stop()
         self.check()
         self.session.app.launch()
+        return True
+
+    def switch_restart_safe(self):
+        profiles = getattr(self, 'switch_profiles', None)
+        if profiles is None:
+            return True
+        from coc_bot.accounts.startup import unresolved
+        from coc_bot.accounts.store import read
+        from coc_bot.config import load_config
+        store, account_ids = profiles
+        for account_id in set(account_ids):
+            with store.scope(account_id):
+                config = load_config()
+                if (unresolved(config) or read(config.data_dir/'builder_base/upgrades.json', {}).get('pending')
+                        or read(config.data_dir/'reinforcements/state.json', {}).get('status')
+                        in ('send_pending', 'send_unconfirmed')):
+                    return False
+        return True
+
+    def waiting_for_switch(self, frame):
+        if not getattr(self, 'switch_profiles', None):
+            return False
+        classifier = self.session.navigator.classifier
+        if classifier.looks_like_live_replay(frame) is True:
+            self._loading_since = None
+            return True
+        if classifier._template_visible(frame, 'loading') is not True:
+            self._loading_since = None
+            return False
+        stamp = cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA)
+        now = time.monotonic()
+        since = getattr(self, '_loading_since', None)
+        if since is None or cv2.absdiff(stamp, self._loading_stamp).mean() > 2:
+            self._loading_since, self._loading_stamp = now, stamp
+        elif now - since >= 45 and not getattr(self, '_loading_relaunched', False):
+            fresh = self.frame()
+            if (classifier._template_visible(fresh, 'loading') is True
+                    and cv2.absdiff(cv2.resize(fresh, (64, 36), interpolation=cv2.INTER_AREA), stamp).mean() <= 2
+                    and self.switch_restart_safe()):
+                self.check()
+                self._loading_relaunched = True
+                logger.warning('Saved account loading screen unchanged for 45s; relaunching Clash once')
+                self.session.app.force_stop()
+                self.check()
+                self.session.app.launch()
         return True
 
     def menu(self, *, allow_drawer_restart=True, allow_reward_retry=True):
@@ -286,8 +365,9 @@ class AccountNavigator:
         sidebar_closed=info_closed=picker_closed=False
         started=time.monotonic();unknown=0
         for _ in range(200):
-            if time.monotonic()-started>360:raise ValueError('Account notices did not finish; verification remains pending')
+            if time.monotonic()-started>360:raise SwitchNotReady('Account notices did not finish; verification remains pending')
             if recover_home_overlay(nav,frame):unknown=0
+            elif self.waiting_for_switch(frame):unknown=0
             elif reward_reveal_visible(frame):unknown=0  # Native reward animation; no input.
             elif stalled_season_bank_visible(frame):
                 # The pig/coins animate; fixed hall chrome establishes this
@@ -321,10 +401,12 @@ class AccountNavigator:
                 unknown+=1
                 if unknown>=20:
                     if self.recover_stalled_bank(frame,time.monotonic()-started):unknown=0
-                    else:raise ValueError('The game has not finished reloading. Return home in Live view and retry.')
+                    else:
+                        self.log_switch_frame('menu timeout', frame)
+                        raise SwitchNotReady('The game has not finished reloading. Return home in Live view and retry.')
             if interrupted_sleep(1,self.stop):self.check()
             frame=self.frame()
-        else:raise ValueError('The game has not finished reloading. Return home in Live view and retry.')
+        else:raise SwitchNotReady('The game has not finished reloading. Return home in Live view and retry.')
         if find(frame, 'switch_heading', (.71, .30, 1, .48)):
             self.button('switch_close', (.94, 0, 1, .12))
             frame = self.frame()
@@ -366,7 +448,7 @@ class AccountNavigator:
                 config = self.session.config
                 castle = read(config.data_dir/'reinforcements/state.json', {})
                 builders = read(config.data_dir/'builder_base/upgrades.json', {})
-                if (not unresolved(config) and not builders.get('pending')
+                if (self.switch_restart_safe() and not unresolved(config) and not builders.get('pending')
                         and castle.get('status') not in ('send_pending', 'send_unconfirmed')
                         and direct_match_button(self.frame(), stop_check=self.stop) == drawer):
                     self.check()
@@ -406,7 +488,7 @@ class AccountNavigator:
                                     'selected Supercell ID' if selected else 'saved village name')
                         return {'tag': tags[0], 'name': name or saved}
                 elif selected:
-                    raise ValueError('A different account loaded; automation remains paused')
+                    raise SwitchNotReady('A different account loaded; automation remains paused')
             # A missing label or uncertain read still has the original independent Profile check.
             frame=self.menu()
         self.button('my_profile', (.1, .02, .24, .13),frame=frame)
@@ -507,6 +589,12 @@ class AccountNavigator:
         identity['name']=matches[0]['game_name'] or identity['name']
         return identity
 
+    def log_switch_frame(self, stage, frame):
+        # Correlate repeated screens without retaining login or chooser pixels.
+        if isinstance(frame, np.ndarray):
+            thumb = cv2.resize(frame, (32, 18), interpolation=cv2.INTER_AREA)
+            logger.info('Account switch {}: frame {}', stage, hashlib.sha256(thumb.tobytes()).hexdigest()[:16])
+
     def switch(self, account):
         started=time.monotonic()
         # Registration still inventories all IDs. Routine switching only needs
@@ -517,7 +605,10 @@ class AccountNavigator:
         finally:self._names_only=False
         selected=time.monotonic()
         logger.info('Account switch timing: chooser selection {:.2f}s',selected-started)
+        if self._chooser_observation is not None:
+            self.log_switch_frame('chooser selection', self._chooser_observation[0])
         self.tap(card['point'])
+        self.session.navigator.classifier.arm_live_replay_watch()
         # A village can be under attack when its saved account is opened.
         # Allow that defense to finish and the independently recognized summary
         # to close; do not mistake a one-minute load deadline for failed login.
@@ -526,24 +617,26 @@ class AccountNavigator:
         while time.monotonic() < deadline:
             frame = self.frame()
             from coc_bot.progression.home import recover_home_overlay
-            if recover_home_overlay(self.session.navigator,frame):
+            if recover_home_overlay(self.session.navigator,frame) or self.waiting_for_switch(frame):
                 if interrupted_sleep(.5,self.stop):self.check()
                 continue
             from coc_bot.vision.battle_menu import home_build_control_visible
             home = home_build_control_visible(frame) and self.session.navigator.classifier._open_chat_icon_visible(frame)
             menu = find(frame,'my_profile',(.1,.02,.24,.13)) and not find(frame,'switch_heading',(.71,.30,1,.48))
             if home or menu:
+                self.log_switch_frame('village candidate', frame)
                 loaded=time.monotonic()
                 logger.info('Account switch timing: account loading {:.2f}s',loaded-selected)
                 identity = self.identity(account, selected=True)
                 if identity['tag'] != account['tag']:
-                    raise ValueError('A different account loaded; automation remains paused')
+                    raise SwitchNotReady('A different account loaded; automation remains paused')
                 self.button('menu_close', (.84, .02, .91, .14))
                 logger.info('Account switch timing: identity verification {:.2f}s; total {:.2f}s; {}',
                             time.monotonic()-loaded,time.monotonic()-started,getattr(self,'metrics',{}))
                 return identity|{'hall':card.get('hall')}
             interrupted_sleep(1, self.stop)
-        raise ValueError('Account did not finish loading. Return to its home village in Live view, release control, then retry in Accounts.')
+        self.log_switch_frame('load timeout', frame)
+        raise SwitchNotReady('Account did not finish loading. Return to its home village in Live view, release control, then retry in Accounts.')
 
     @staticmethod
     def card_key(row):

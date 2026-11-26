@@ -485,13 +485,13 @@ class AccountsTests(TestCase):
         service.job.side_effect=lambda _,fn:fn(threading.Event())
         with patch('coc_bot.accounts.service.DeviceLease',side_effect=lambda _:nullcontext()),\
              patch('coc_bot.accounts.service.AccountNavigator') as nav:
-            nav.return_value.switch.return_value={'tag':target['tag'],'hall':2}
+            nav.return_value.identity.return_value={'tag':target['tag']}
             Accounts(service,self.root).action('verify')
-            nav.return_value.switch.assert_called_once_with(target)
-            nav.return_value.identity.assert_not_called()
+            nav.return_value.identity.assert_called_once_with(target)
+            nav.return_value.switch.assert_not_called()
         self.assertIsNone(self.store.load()['pending'])
         self.assertEqual(self.store.account()['id'],target['id'])
-        self.assertEqual(self.store.account()['town_hall'],2)
+        self.assertEqual(self.store.account()['town_hall'],target['town_hall'])
 
     def test_role_masks_and_explicit_farm_routes(self):
         self.register(roles=['donating'])

@@ -498,7 +498,7 @@ class AccountFleet:
         return receipt
 
     def run(self):
-        from coc_bot.accounts.navigation import AccountNavigator
+        from coc_bot.accounts.navigation import AccountNavigator, saved_switch
         from coc_bot.control.diagnostics import DebugSession
         from coc_bot.runtime.device_lease import DeviceLease
         self.store.require_ready(allow_layout_recovery=True)
@@ -608,7 +608,7 @@ class AccountFleet:
                         with measure_task(account['tag'], 'account_switch') as timing:
                             self.store.begin('switch',target['id'])
                             nav=AccountNavigator(self.current,self.cancel.is_set)
-                            identity=nav.switch(target)
+                            identity=saved_switch(nav, self.store)
                             if self.cancel.is_set():
                                 timing['outcome'] = 'stopped'
                                 break

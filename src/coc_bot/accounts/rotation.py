@@ -497,11 +497,40 @@ class AccountFleet:
         logger.warning('Upgrade held for {}: {}. Returning to {}', account['nickname'], receipt['name'], main['nickname'])
         return receipt
 
+    def _finish_switch(self, session, lease, *, resume):
+        from coc_bot.accounts.navigation import AccountNavigator, SwitchNotReady, saved_switch
+        from coc_bot.accounts.handoff import VerifiedHandoff
+        from coc_bot.stop import interrupted_sleep
+        intent = self.store.load()['pending']
+        target = self.store.account(intent['target'])
+        nav = AccountNavigator(session, self.cancel.is_set)
+        nav.switch_profiles = (self.store, (intent['previous'], intent['target']))
+        delay = 10
+        while not self.cancel.is_set() and not self.finish_action:
+            if self.store.load()['pending'] != intent:
+                raise ValueError('Saved switch changed during recovery')
+            if resume and not nav.switch_restart_safe():
+                raise ValueError('Account switch recovery is blocked by an unfinished action')
+            try:
+                identity = saved_switch(nav, self.store, resume=resume)
+            except SwitchNotReady as exc:
+                self.activity = 'Waiting to verify switch to '+target['nickname']
+                logger.warning('{}: {}. Rechecking the loaded village in {}s', self.activity, exc, delay)
+                if interrupted_sleep(delay, lambda: self.cancel.is_set() or self.finish_action):
+                    break
+                resume = True
+                delay = min(60, delay*2)
+                continue
+            if self.cancel.is_set():
+                break
+            self.store.complete(identity['tag'], hall=identity.get('hall'))
+            return VerifiedHandoff(identity['tag'], self.store.profile(target)/'data', session.config.adb_device, lease)
+        return None
+
     def run(self):
-        from coc_bot.accounts.navigation import AccountNavigator, saved_switch
         from coc_bot.control.diagnostics import DebugSession
         from coc_bot.runtime.device_lease import DeviceLease
-        self.store.require_ready(allow_layout_recovery=True)
+        self.store.require_ready(allow_layout_recovery=True, allow_switch_recovery=True)
         state=self.rotation.load()
         if not state['enabled']:raise ValueError('Account rotation is disabled')
         main=self.store.account(state['primary_id'])
@@ -512,7 +541,10 @@ class AccountFleet:
         try:
             with DeviceLease(session.config.adb_device) as lease:
                 from coc_bot.accounts.startup import recognize_loaded
-                verified_handoff=recognize_loaded(self.store,session,lease,self.cancel.is_set)
+                if self.store.load().get('pending'):
+                    verified_handoff=self._finish_switch(session,lease,resume=True)
+                else:
+                    verified_handoff=recognize_loaded(self.store,session,lease,self.cancel.is_set)
                 while not self.cancel.is_set() and not self.finish_action:
                     account=self.store.account()
                     if account is None:raise ValueError('No saved account is selected')
@@ -607,15 +639,10 @@ class AccountFleet:
                         from coc_bot.runtime.task_timing import measure_task
                         with measure_task(account['tag'], 'account_switch') as timing:
                             self.store.begin('switch',target['id'])
-                            nav=AccountNavigator(self.current,self.cancel.is_set)
-                            identity=saved_switch(nav, self.store)
-                            if self.cancel.is_set():
+                            verified_handoff=self._finish_switch(self.current,lease,resume=False)
+                            if verified_handoff is None:
                                 timing['outcome'] = 'stopped'
                                 break
-                            self.store.complete(identity['tag'],hall=identity.get('hall'))
                             timing['outcome'] = 'verified'
-                        from coc_bot.accounts.handoff import VerifiedHandoff
-                        verified_handoff=VerifiedHandoff(identity['tag'],self.store.profile(target)/'data',
-                                                         session.config.adb_device,lease)
         finally:
             self.rotation.pause(self.clock())

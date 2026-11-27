@@ -57,7 +57,10 @@ class ControlService:
         with self.lock:
             self.idle()
             if self.accounts:
-                account = self.accounts.store.require_ready(allow_layout_recovery=True)
+                from coc_bot.accounts.rotation import RotationStore
+                store = self.accounts.store
+                recover_switch = bool(store.load().get('pending') and not practice and RotationStore(store).load()['enabled'])
+                account = store.require_ready(allow_layout_recovery=True, allow_switch_recovery=recover_switch)
                 if account and not account['roles']:
                     raise ValueError('Choose at least one account role before starting automation')
             self.capture_recovery.cancel.clear()

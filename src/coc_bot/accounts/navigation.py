@@ -473,7 +473,7 @@ class AccountNavigator:
             # A second earned reward can open just after the village reappears.
             if allow_reward_retry and recover_home_overlay(nav,frame):
                 return self.menu(allow_drawer_restart=allow_drawer_restart, allow_reward_retry=False)
-            raise ValueError('Could not open the account menu')
+            raise SwitchNotReady('Could not open the account menu')
         return frame
 
     def identity(self, expected=None, *, selected=False):
@@ -517,7 +517,7 @@ class AccountNavigator:
             from coc_bot.progression.home import recover_home_overlay
             if not profile_uncovered(frame):
                 if recover_home_overlay(self.session.navigator,frame):
-                    raise ValueError('Game reloaded during identity verification; retry the saved account operation')
+                    raise SwitchNotReady('Game reloaded during identity verification; retry the saved account operation')
                 raise ValueError('Profile is covered or closed; no scrolling input sent')
             if not (find(frame,'my_profile',(.1,.02,.24,.13)) and find(frame,'menu_close',(.84,.02,.91,.14))):
                 raise ValueError('Profile closed while finding the player tag; no scrolling input sent')
@@ -540,9 +540,9 @@ class AccountNavigator:
             frame = self.frame()
             first = read_tag(frame, (315/1853,309/1048,650/1853,345/1048), self.stop)
         if not first:
-            raise ValueError('Own player tag could not be read')
+            raise SwitchNotReady('Own player tag could not be read')
         if read_tag(self.frame(),(315/1853,309/1048,650/1853,345/1048),self.stop)!=first:
-            raise ValueError('Profile tag did not settle. Open the home village and try again.')
+            raise SwitchNotReady('Profile tag did not settle. Open the home village and try again.')
         name = read_name(crop(frame, (315/1853, 266/1048, 700/1853, 309/1048)), self.stop)
         self.button('settings_tab', (.45, .02, .85, .13))
         frame = self.frame()

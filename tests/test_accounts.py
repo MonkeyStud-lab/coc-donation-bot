@@ -76,6 +76,11 @@ class AccountsTests(TestCase):
         from coc_bot.vision.notices import defense_results_return_button
         frame=cv2.imread(str(Path(__file__).parent/'fixtures/accounts/defense-results.png'))
         self.assertEqual(defense_results_return_button(frame),(123,933))
+        # Incident landmarks from behind Android's inactivity overlay with the
+        # dimming reversed. The rest of the screenshot is masked.
+        king=cv2.imread(str(Path(__file__).parent/'fixtures/accounts/defense-results-king-war.png'))
+        self.assertEqual(defense_results_return_button(king),(123,933))
+        self.assertIsNone(defense_results_return_button((king*.4).astype('uint8')))
         for x0,y0,x1,y1 in ((580,90,715,125),(1135,90,1270,125),(840,260,1015,300),(20,830,225,1035)):
             changed=frame.copy();changed[y0:y1,x0:x1]=0
             self.assertIsNone(defense_results_return_button(changed))

@@ -297,6 +297,41 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(visited,[self.main['id'],self.main['id']])
         nav.return_value.switch.assert_not_called();self.assertIsNone(self.store.load()['pending'])
 
+    def test_timed_out_switch_rechecks_identity_and_commits_only_after_proof(self):
+        from coc_bot.accounts.navigation import SwitchNotReady
+        self.configure()
+        self.store.begin('switch', self.other['id'])
+        fleet=AccountFleet(self.store, RunOptions())
+        session=SimpleNamespace(config=SimpleNamespace(adb_device='test'))
+        def check_wait(delay, stop):
+            self.assertEqual(delay,10)
+            self.assertEqual(self.store.account()['id'],self.main['id'])
+            self.assertEqual(self.store.load()['pending']['target'],self.other['id'])
+            return False
+        with patch('coc_bot.accounts.navigation.AccountNavigator'), \
+             patch('coc_bot.accounts.navigation.saved_switch',side_effect=[
+                 SwitchNotReady('load timeout'), {'tag':self.other['tag']}]) as switch, \
+             patch('coc_bot.stop.interrupted_sleep',side_effect=check_wait):
+            proof=fleet._finish_switch(session,object(),resume=False)
+        self.assertIsNotNone(proof)
+        self.assertEqual([call.kwargs['resume'] for call in switch.call_args_list],[False,True])
+        self.assertEqual(self.store.account()['id'],self.other['id'])
+        self.assertIsNone(self.store.load()['pending'])
+
+    def test_resuming_pending_switch_preserves_unfinished_actions(self):
+        self.configure()
+        self.store.begin('switch',self.other['id'])
+        self.store.require_ready(allow_switch_recovery=True)
+        with self.assertRaises(ValueError):
+            self.store.require_ready()
+        with patch('coc_bot.accounts.navigation.AccountNavigator') as nav, \
+             patch('coc_bot.accounts.navigation.saved_switch') as switch:
+            nav.return_value.switch_restart_safe.return_value=False
+            with self.assertRaisesRegex(ValueError,'unfinished action'):
+                AccountFleet(self.store, RunOptions())._finish_switch(Mock(),object(),resume=True)
+        switch.assert_not_called()
+        self.assertEqual(self.store.load()['pending']['target'],self.other['id'])
+
     def test_suspended_visit_preserves_cursor_and_returns_donor_time(self):
         self.configure()
         self.rotation.complete(self.other['id'],1000,120,suspended=True)

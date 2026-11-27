@@ -144,9 +144,12 @@ class AccountStore:
             raise ValueError('Account profile is outside its installation')
         return path
 
-    def require_ready(self, role=None, *, allow_layout_recovery=False):
+    def require_ready(self, role=None, *, allow_layout_recovery=False, allow_switch_recovery=False):
         state = self.load()
-        if state.get('pending'):
+        pending = state.get('pending')
+        if pending and not (allow_switch_recovery and pending.get('kind') == 'switch'
+                            and pending.get('previous') == state['active'] and pending.get('target')
+                            and self.account(pending['target'])):
             raise ValueError('Finish account setup or verify the current account before starting automation')
         account = self.account()
         if account:

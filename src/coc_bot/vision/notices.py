@@ -257,10 +257,15 @@ def defense_results_return_button(frame):
                      ('defense_results_return',(10,815,240,1040))]:
         ref=_reference(name)
         if ref is None:return None
+        # The village behind the lettering varies. Keep all four independent
+        # landmarks and the undimmed-brightness check. Match the interior of
+        # the return card so Android's bottom navigation strip cannot cover it.
+        if name=='defense_results_return':
+            ref=ref[38:-38,8:-8]
         x0,y0,x1,y1=box;region=image[y0:y1,x0:x1]
         _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(region,ref,cv2.TM_CCOEFF_NORMED))
         observed=region[y:y+ref.shape[0],x:x+ref.shape[1]]
-        if score<.97 or observed.mean()<ref.mean()*.85:return None
+        if score<.94 or observed.mean()<ref.mean()*.85:return None
         if name=='defense_results_return':
             point=(round((x0+x+ref.shape[1]/2)*frame.shape[1]/1853),
                    round((y0+y+ref.shape[0]/2)*frame.shape[0]/1048))

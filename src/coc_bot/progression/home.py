@@ -23,13 +23,7 @@ def recover_home_bonus(nav,frame):
 
 
 def recover_home_announcement(nav,frame):
-    from coc_bot.vision.notices import (
-        hammer_jam_close_button, gold_pass_offer_close_button, mass_mommas_close_button,
-        town_hall_19_close_button,
-    )
-    def close(image):
-        return (hammer_jam_close_button(image) or gold_pass_offer_close_button(image)
-                or mass_mommas_close_button(image) or town_hall_19_close_button(image))
+    from coc_bot.vision.notices import home_announcement_close_button as close
     point=close(frame)
     if point is None:
         nav.__dict__.pop('_hammer_jam_taps',None)

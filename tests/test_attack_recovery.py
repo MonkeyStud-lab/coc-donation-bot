@@ -244,9 +244,47 @@ class RecoveryTests(TestCase):
         self.nav.donation_nav._dismiss_popup.return_value = True
         self.mocks[2].side_effect = [False,True]
         self.nav.classifier._clan_chat_anchor_visible.side_effect = [False,False,True]
-        self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        with patch('coc_bot.accounts.navigation.verify_session') as verify:
+            self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        verify.assert_called_once()
         self.nav.donation_nav._dismiss_popup.assert_called_once()
         self.tracker.mark_farm_success.assert_called_once()
+
+    def test_return_home_clears_store_and_defense_before_accepting_home(self):
+        from coc_bot.attack.recovery import _return_notice
+        from unittest.mock import call
+        root = Path(__file__).parent / 'fixtures/accounts'
+        store = cv2.imread(str(root / 'black-friday-notice.jpg'))
+        defense = cv2.imread(str(root / 'welcome-after-defense.png'))
+        close, okay = _return_notice(store), _return_notice(defense)
+        self.assertEqual(close, (1096, 83))
+        self.assertIsNotNone(okay)
+        self.assertIsNone(_return_notice((store * .4).astype(np.uint8)))
+        self.checkpoint.update('returning_home', attempts=3, reload_sent=True)
+        self.session.capture.screenshot.side_effect = [store, store, defense, defense, self.frame, self.frame]
+        self.mocks[2].return_value = True
+        self.nav.classifier._clan_chat_anchor_visible.side_effect = [False, True]
+        with patch('coc_bot.accounts.navigation.verify_session') as verify:
+            self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        self.assertEqual(self.session.input.tap.call_args_list,
+                         [call(*close, jitter=0), call(*okay, jitter=0)])
+        verify.assert_called_once()
+        self.session.input.back.assert_not_called()
+        self.assertFalse(self.checkpoint.path.exists())
+
+    def test_stuck_store_notice_can_relaunch_only_once(self):
+        store = cv2.imread(str(Path(__file__).parent / 'fixtures/accounts/black-friday-notice.jpg'))
+        self.checkpoint.update('returning_home', attempts=3, notice_taps=6)
+        self.session.capture.screenshot.return_value = store
+        self.session.config = replace(self.config, game_load_timeout_seconds=1)
+        with patch('coc_bot.adb.app.AppController') as app, \
+                patch('coc_bot.progression.home.recover_home_overlay', return_value=True):
+            for _ in range(2):
+                with self.assertRaises(RecoveryRequired):
+                    recover_attack(self.session)
+        app.return_value.launch.assert_called_once()
+        self.session.input.tap.assert_not_called()
+        self.assertTrue(self.checkpoint.path.exists())
 
     def test_relaunch_timeout_preserves_receipt_and_does_not_retry(self):
         self.stalled_results()

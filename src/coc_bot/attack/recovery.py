@@ -264,6 +264,14 @@ def can_recover_returning_attack(config):
     )
 
 
+def _return_notice(frame):
+    from coc_bot.vision.notices import (
+        defense_results_return_button, home_announcement_close_button, welcome_back_button,
+    )
+    return (home_announcement_close_button(frame) or welcome_back_button(frame)
+            or defense_results_return_button(frame))
+
+
 def _relaunch_after_results(session, checkpoint, frame):
     from coc_bot.adb.app import AppController
     from coc_bot.adb.client import AdbError, AdbStopped
@@ -282,7 +290,9 @@ def _relaunch_after_results(session, checkpoint, frame):
         results = (nav.classify(image, mode=BotMode.ATTACK) == ScreenType.BATTLE_RESULTS
                    and nav.classifier.looks_like_results_side_silhouettes(image))
         earned_reward = state.get('entered_opponent') is True and reward_reveal_visible(image)
-        return ((results or earned_reward) and not battlefield_ready(image, stop_check=stop)
+        idle = nav.classifier.find_reload_game_button(image)
+        notice = _return_notice(image) or isinstance(idle, tuple) and len(idle) == 2
+        return ((results or earned_reward or notice) and not battlefield_ready(image, stop_check=stop)
                 and not active_battle_ready(image, stop_check=stop))
 
     check_stop(stop)
@@ -386,12 +396,37 @@ def recover_attack(session, *, tracker=None, verify_account=False):
         if donation is not None and state['phase'] == 'returning_home':
             reload_point = nav.classifier.find_reload_game_button(frame)
             if isinstance(reload_point, tuple) and len(reload_point) == 2:
+                if state.get('reload_sent'):
+                    if time.monotonic() >= reload_grace_until:
+                        break
+                    session._sleep(1.)
+                    continue
                 fresh = session.capture.screenshot()
                 check_stop(stop)
                 if nav.classifier.find_reload_game_button(fresh) == reload_point:
-                    if donation._dismiss_popup(fresh) is True:
-                        reload_grace_until = time.monotonic() + session.config.game_load_timeout_seconds
+                    if not can_recover_returning_attack(session.config):
+                        raise RecoveryRequired('Another pending action blocks Clash reload')
+                    checkpoint.update(reload_sent=True)
+                    state['reload_sent'] = True
+                    donation._dismiss_popup(fresh)
+                    reload_grace_until = time.monotonic() + session.config.game_load_timeout_seconds
                     session._sleep(1.)
+                continue
+            # Home controls can show through an announcement or defense report.
+            notice = _return_notice(frame)
+            if notice is not None:
+                if not can_recover_returning_attack(session.config):
+                    raise RecoveryRequired('Another pending action blocks return-home navigation')
+                if state.get('notice_taps', 0) >= 6:
+                    break
+                fresh = session.capture.screenshot()
+                check_stop(stop)
+                if _return_notice(fresh) == notice:
+                    state['notice_taps'] = state.get('notice_taps', 0) + 1
+                    checkpoint.update(notice_taps=state['notice_taps'])
+                    check_stop(stop)
+                    session.input.tap(*notice, jitter=0)
+                session._sleep(1.)
                 continue
         from coc_bot.progression.home import recover_home_bonus
         if donation is not None and recover_home_bonus(donation,frame):
@@ -409,7 +444,7 @@ def recover_attack(session, *, tracker=None, verify_account=False):
             home = home_build_control_visible(frame)
         if home:
             check_stop(stop)
-            if verify_account:
+            if verify_account or state.get('reload_sent') or state.get('relaunch_attempted'):
                 from coc_bot.accounts.navigation import verify_session
                 verify_session(session, stop)
             try:
@@ -442,6 +477,7 @@ def recover_attack(session, *, tracker=None, verify_account=False):
                 if taps >= 3:
                     break
                 checkpoint.update('returning_home', return_taps=taps+1)
+                state['phase'] = 'returning_home'
                 session.input.tap(*target, jitter=0)
                 returning = True
                 previous = None
@@ -452,6 +488,7 @@ def recover_attack(session, *, tracker=None, verify_account=False):
             # Restarting cannot tell whether an intended tap landed. Waiting is
             # safe even when the original executor failed before its first troop.
             checkpoint.update('recovering_battle', deployment_possible=True, entered_opponent=True)
+            state['phase'] = 'recovering_battle'
             state['deployment_possible'] = True
             session._sleep(2.)
             continue

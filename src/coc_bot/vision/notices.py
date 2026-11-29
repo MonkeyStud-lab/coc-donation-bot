@@ -209,6 +209,15 @@ def gold_pass_offer_close_button(frame):
                                           ('hammer_jam_close',(1520,50,1650,175))]))
 
 
+def home_announcement_close_button(frame):
+    return (_announcement_close(frame, [
+                ('black_friday_heading', (650, 60, 1200, 165)),
+                ('black_friday_message', (480, 625, 1370, 755)),
+                ('black_friday_close', (1520, 55, 1650, 180)),
+            ]) or hammer_jam_close_button(frame) or gold_pass_offer_close_button(frame)
+            or mass_mommas_close_button(frame) or town_hall_19_close_button(frame))
+
+
 def event_ended_button(frame):
     if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:return None
     image=cv2.resize(frame,(1853,1048))

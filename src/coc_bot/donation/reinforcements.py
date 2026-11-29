@@ -20,10 +20,16 @@ def match(frame, name, bounds):
     ref=reference(name)
     if ref is None:return None
     scale=frame.shape[1]/1853
-    ref=cv2.resize(ref,None,fx=scale,fy=scale)
+    ref=cv2.resize(ref,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
     region=crop(frame,bounds);rh,rw=ref.shape[:2]
     if region.shape[0]<rh or region.shape[1]<rw:return None
     _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(region,ref,cv2.TM_CCOEFF_NORMED))
+    if score < .97:
+        # Subpixel alignment changes fine outlines even at the native resolution.
+        # Keep the confidence and brightness gates on the smoothed artwork.
+        sigma = max(.9, scale * 1.5)
+        smooth=lambda img: cv2.GaussianBlur(img,(0,0),sigma)
+        _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(smooth(region),smooth(ref),cv2.TM_CCOEFF_NORMED))
     if score<.97 or abs(float(region[y:y+rh,x:x+rw].mean())-float(ref.mean()))>8:return None
     return round(bounds[0]*frame.shape[1])+x,round(bounds[1]*frame.shape[0])+y,rw,rh
 
@@ -48,7 +54,10 @@ def castle_contents(frame, stop=None):
             if name=='troop':return None
             continue
         x,y,w,h=icon
-        area=frame[y:y+h,x+w:x+w+round(frame.shape[1]*.043)]
+        # Include the entire final digit. A filled 10/10 is wider than 0/10.
+        area=frame[y:y+h,x+w:x+w+round(frame.shape[1]*.057)]
+        if h < 40:
+            area=cv2.resize(area,None,fx=43/h,fy=43/h)
         value=_capacity_area(area,stop)
         if value is None:return None
         values.append((name,*value))
@@ -74,9 +83,10 @@ def request_if_empty(session, *, open_army_frame=None):
     state=read(path,{})
     if state.get('account_tag')==config.account_tag and time.time()<state.get('next_check_at',0):return False
     started = time.monotonic()
+    evidence = {}
     def record(status, delay=600):
         atomic_json(path,{'account_tag':config.account_tag,'status':status,'at':time.time(),
-                          'next_check_at':time.time()+delay})
+                          'next_check_at':time.time()+delay, **evidence})
         if status not in ('checking', 'send_pending'):
             logger.info('Clan Castle request: account={} outcome={} seconds={:.2f}',
                         config.account_tag, status, time.monotonic()-started)
@@ -91,6 +101,7 @@ def request_if_empty(session, *, open_army_frame=None):
         point=available_button(second,stop)
         if not a or a != b:
             record('contents_unverified');return True
+        evidence.update(troop_before=b[0][1], troop_total=b[0][2])
         if any(row[1] != 0 for row in b):
             # A normal battle can consume the castle before the next visit.
             record('not_empty', 60);return True
@@ -103,6 +114,7 @@ def request_if_empty(session, *, open_army_frame=None):
             record('request_dialog_unverified');return True
         # Intent is durable before Send. A restart cannot immediately duplicate
         # a request whose acknowledgement was lost. Native cooldown also gates it.
+        evidence['send_started_at'] = time.time()
         record('send_pending',1200)
         check_stop(stop);session.input.tap(*dialog['send'],jitter=0);session._sleep(1.)
         first=session.capture.screenshot();second=session.capture.screenshot()

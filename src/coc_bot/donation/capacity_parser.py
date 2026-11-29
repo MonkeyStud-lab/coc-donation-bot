@@ -179,6 +179,23 @@ class RequestCapacityParser:
             logger.debug("tesseract not found — EasyOCR only")
 
     def parse(self, frame: np.ndarray, donate_button: MatchResult, *, fast=False) -> RequestCapacity | None:
+        # A level-one castle has one ten-space troop bar beside Donate.
+        # Anchor the fraction to its native troop icon and the matched card.
+        from coc_bot.donation.reinforcements import match
+        from coc_bot.progression.preparation import _capacity_area
+        h,w=frame.shape[:2]
+        cy=donate_button.center[1]
+        bounds=(.015,max(0,cy/h-.045),min(.20,donate_button.x/w),min(1,cy/h+.045))
+        if bounds[2]>bounds[0]:
+            icon=match(frame,'chat_troop',bounds)
+            if icon:
+                x,y,iw,ih=icon
+                area=frame[y:y+ih,x+iw:min(donate_button.x,x+iw+round(w*.10))]
+                if area.size:
+                    area=cv2.resize(area,None,fx=50/ih,fy=50/ih)
+                    troop=_capacity_area(area)
+                    if troop is not None and troop[1]==10:
+                        return self._from_donated_totals(troop,(0,0),(0,0))
         if fast:
             h,w=frame.shape[:2];cy=donate_button.center[1]
             strip=frame[max(0,cy-round(h*.045)):min(h,cy+round(h*.025)),

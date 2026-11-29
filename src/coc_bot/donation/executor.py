@@ -211,7 +211,7 @@ class DonationExecutor:
         return made
 
     def _donate_quality(self, capacity):
-        from coc_bot.donation.quality import HOUSING,composition
+        from coc_bot.donation.quality import COMPOSITIONS,HOUSING,composition
         made=False
         remaining=capacity.troop_remaining if capacity else None
         for _ in range(6):
@@ -219,7 +219,8 @@ class DonationExecutor:
             frame=self.capture.screenshot()
             if self._stopping() or not self._panel_visible(frame):return made
             visible={s.unit_id for s in self.inventory_parser.parse_bar_slots(frame,'donation_troop_bar',identify=True)}
-            if visible&{'dragon','electro_dragon'}:
+            preferred=COMPOSITIONS.get(remaining,())
+            if (preferred and set(preferred)<=visible) or visible&{'dragon','electro_dragon'}:
                 approved=visible&HOUSING.keys()
                 self._quality_targets=composition(remaining,approved) if remaining is not None else {next(u for u in HOUSING if u in approved and u!='archer'):1}
                 self._quality_spent=0
@@ -402,6 +403,7 @@ class DonationExecutor:
                     return made
                 self.input.tap(*target.center, jitter=0)
                 if getattr(self,'_quality_open',False) and target.category=='troop':
+                    logger.info('Submitted elixir donation for {}', target.unit_id)
                     self._quality_targets[target.unit_id]-=1
                     self._quality_spent+=HOUSING[target.unit_id]
                 made = True

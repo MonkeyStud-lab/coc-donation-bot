@@ -57,6 +57,27 @@ class RequestVisionTests(unittest.TestCase):
         self.assertIsNotNone(available_button(self.army))
         self.assertIsNone(castle_contents(self.dialog))
 
+    def test_small_castle_empty_full_and_request_controls(self):
+        root = Path(__file__).parent/'fixtures/requests'
+        empty, full, dialog = (cv2.imread(str(root/name)) for name in
+            ('army-small-empty.png', 'army-small-full.png', 'small-send-dialog.png'))
+        self.assertEqual(castle_contents(empty), (('troop', 0, 10),))
+        self.assertEqual(castle_contents(full), (('troop', 10, 10),))
+        self.assertIsNotNone(available_button(empty))
+        self.assertIsNone(available_button(full))
+        self.assertIsNone(available_button(dialog))
+        self.assertIsNotNone(request_dialog(dialog))
+
+    def test_single_troop_bar_on_donation_card(self):
+        from coc_bot.donation.capacity_parser import RequestCapacityParser
+        from coc_bot.vision.matcher import MatchResult
+        frame = cv2.imread(str(Path(__file__).parent/'fixtures/requests/small-request-card.png'))
+        reader = RequestCapacityParser.__new__(RequestCapacityParser)
+        for fast in (False, True):
+            cap = reader.parse(frame, MatchResult(250, 446, 1., 95, 35), fast=fast)
+            self.assertEqual((cap.troop_remaining, cap.troop_total), (10, 10))
+            self.assertEqual((cap.spell_total, cap.siege_total), (0, 0))
+
     def test_real_suggested_row_does_not_lose_builders_hut(self):
         from coc_bot.upgrades.vision import UpgradeReader,compact
         frame=cv2.imread(str(Path(__file__).parent/'fixtures/requests/upgrade-multiple-builders.png'))

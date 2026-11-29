@@ -128,11 +128,15 @@ def army_heading_visible(frame, stop=None):
     reference=_army_heading()
     if reference is not None:
         scale=frame.shape[1]/1853
-        ref=cv2.resize(reference,None,fx=scale,fy=scale)
+        ref=cv2.resize(reference,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
         for bounds in boxes:
             region=crop(frame,bounds);rh,rw=ref.shape[:2]
             if region.shape[0]>=rh and region.shape[1]>=rw:
                 _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(region,ref,cv2.TM_CCOEFF_NORMED))
+                if score < .97 and scale < 1:
+                    _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(
+                        cv2.GaussianBlur(region,(0,0),.9),cv2.GaussianBlur(ref,(0,0),.9),
+                        cv2.TM_CCOEFF_NORMED))
                 if score>=.97 and region[y:y+rh,x:x+rw].mean()>=ref.mean()*.85:return True
     # Match the same native heading in either layout before starting OCR.
     # Dimmed or changed artwork still has to satisfy the original OCR path.

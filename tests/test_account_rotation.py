@@ -56,6 +56,12 @@ class RotationTests(unittest.TestCase):
             identity.assert_called_once()
         self.assertIsNone(self.rotation.next_account(100))
         self.assertEqual(self.rotation.load()['visits'][self.other['id']]['held_upgrade_at'], 'start')
+        state = self.rotation.load()
+        due = state['visits'][self.other['id']]['next_hold_review_at']
+        self.assertIsNone(self.rotation.review_due(state, due-1, self.main['id']))
+        self.assertEqual(self.rotation.review_due(state, due, self.main['id']), self.other)
+        with patch('coc_bot.accounts.rotation.daytime_donation_watch', return_value=True):
+            self.assertIsNone(self.rotation.review_due(state, due, self.main['id']))
         write(ledger, {'last_completed':receipt})
         self.assertEqual(self.rotation.next_account(100), self.other)
 

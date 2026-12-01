@@ -253,7 +253,7 @@ class DonationBot:
             if not self._layout_runner().recover():
                 raise RuntimeError('Interrupted layout edit could not be safely recovered')
         from coc_bot.attack.recovery import can_recover_returning_attack, recover_attack
-        if can_recover_returning_attack(self.config):
+        if can_recover_returning_attack(self.config, allow_search=True):
             from coc_bot.attack.planned_farmer import context
             # Account verification needs Home. For a stalled return, verify
             # the account inside recovery before closing its attack receipt.
@@ -1196,7 +1196,8 @@ class DonationBot:
         logger.info("Donation round complete (donated={})", donated)
         from coc_bot.vision import recorder
 
-        recorder.note_event("action_confirmed", action="donation_round", donated=donated)
+        recorder.note_event("action_confirmed" if filled else "donation_unverified" if donated else "donation_failed",
+                            action="donation_round", donated=donated, verified_fill=filled)
         if filled:
             if request.first_seen is not None:
                 logger.info('Donation fill verified: request={} seconds_from_first_seen={:.1f}',

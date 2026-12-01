@@ -41,6 +41,7 @@ class DonationExecutor:
         self.classifier = ScreenClassifier(config, self.matcher)
         self.stop_check: Callable[[], bool] | None = None
         self._nav = None  # lazily built Navigator (shared chat-chrome helpers)
+        self._counter_unsettled = False
 
     def _navigator(self):
         if self._nav is None:
@@ -131,6 +132,7 @@ class DonationExecutor:
     ) -> bool:
         """Donate for the current donation panel using colored slot detection."""
         self._quality_open=False
+        self._counter_unsettled = False
         if self._stopping():
             return False
         frame = self.capture.screenshot()
@@ -225,6 +227,7 @@ class DonationExecutor:
                 self._quality_targets=composition(remaining,approved) if remaining is not None else {next(u for u in HOUSING if u in approved and u!='archer'):1}
                 self._quality_spent=0
                 made=self._clear_colored_current_view('donation_troop_bar') or made
+                if self._counter_unsettled:return made
                 if remaining is not None:remaining=max(0,remaining-self._quality_spent)
                 if not self._panel_visible(self.capture.screenshot()):return made
             # Survey all pages before selecting: a small visible troop must not
@@ -256,6 +259,7 @@ class DonationExecutor:
             self._quality_spent=0
             before=sum(targets.values())
             made=self._donate_open_colored_scroll() or made
+            if self._counter_unsettled:return made
             if remaining is not None:remaining=max(0,remaining-self._quality_spent)
             if sum(targets.values())==before:break
         return made
@@ -269,7 +273,7 @@ class DonationExecutor:
         """Tap every colored slot on the current bar view (re-scan until none left)."""
         made = False
         for _ in range(15):
-            if self._stopping():
+            if self._stopping() or self._counter_unsettled:
                 return made
             frame = self.capture.screenshot()
             if self._stopping() or not self._panel_visible(frame):
@@ -299,6 +303,8 @@ class DonationExecutor:
 
     def _scroll_bar(self, bar_roi_key: str, *, scroll_i: int, max_scrolls: int) -> bool:
         """Swipe the bar right. Returns False if stop requested or panel is gone."""
+        if self._counter_unsettled:
+            return False
         frame = self.capture.screenshot()
         if self._stopping() or not self._panel_visible(frame):
             return False
@@ -354,24 +360,6 @@ class DonationExecutor:
         return made
 
     def _tap_colored_slots(self, slots: list[InventorySlot]) -> bool:
-        if getattr(self,'_quality_open',False):return self._tap_automatic_slots(slots)
-        if self.inventory_parser.layout_session is not None:
-            return self._tap_automatic_slots(slots)
-        if not slots:
-            return False
-        for slot in slots:
-            if self._stopping():
-                return True
-            logger.info("Tapping colored slot {} x{} at {}", slot.unit_id, slot.quantity, slot.center)
-            for _ in range(slot.quantity):
-                if self._stopping():
-                    return True
-                self.input.tap(*slot.center)
-            if interrupted_sleep(self.BETWEEN_SLOTS_S, self.stop_check):
-                return True
-        return True
-
-    def _tap_automatic_slots(self, slots: list[InventorySlot]) -> bool:
         """Never reuse a batch of coordinates after the donation panel closes.
 
         Return whether input was sent, not proof that capacity was filled.
@@ -382,7 +370,7 @@ class DonationExecutor:
         session = self.inventory_parser.layout_session
         for slot in slots:
             for _ in range(slot.quantity):
-                if self._stopping():
+                if self._stopping() or self._counter_unsettled:
                     return made
                 frame = self.capture.screenshot()
                 if self._stopping() or not self._panel_visible(frame):
@@ -399,17 +387,74 @@ class DonationExecutor:
                 if getattr(self,'_quality_open',False) and target.category=='troop':
                     from coc_bot.donation.quality import HOUSING
                     if self._quality_targets.get(target.unit_id,0)<=0 or target.unit_id not in HOUSING:continue
+                before = self._read_counter(frame, key)
                 if self._stopping():
                     return made
                 self.input.tap(*target.center, jitter=0)
+                made = True
+                expected = HOUSING[target.unit_id] if getattr(self,'_quality_open',False) and target.category=='troop' else None
+                if not self._counter_advanced(key, before, expected):
+                    self._counter_unsettled = True
+                    logger.info('Donation counter change unverified for {}; returning to chat to check the request', target.unit_id)
+                    return made
                 if getattr(self,'_quality_open',False) and target.category=='troop':
-                    logger.info('Submitted elixir donation for {}', target.unit_id)
+                    logger.info('Donation counter verified for {}', target.unit_id)
                     self._quality_targets[target.unit_id]-=1
                     self._quality_spent+=HOUSING[target.unit_id]
-                made = True
-                if interrupted_sleep(self.BETWEEN_SLOTS_S, self.stop_check):
-                    return made
         return made
+
+    def _read_counter(self, frame, key):
+        """Read the filled/total label directly above the current donation bar."""
+        import cv2
+        import re
+        import subprocess
+        from coc_bot.upgrades.vision import text
+        from coc_bot.vision.rois import ROI, denormalize_roi
+
+        h, w = frame.shape[:2]
+        session = self.inventory_parser.layout_session
+        if session is not None:
+            geometry = session.layout.bar(key)
+            if not geometry:return None
+            x, y, _, _ = geometry[0]
+        else:
+            if key not in self.config.rois:return None
+            x, y, _, _ = denormalize_roi(ROI(*self.config.rois[key]), w, h)
+        offset = 176 if key == 'donation_troop_bar' else 162
+        crop = frame[max(0,y-round(46*h/1048)):max(0,y-round(9*h/1048)),
+                     max(0,x+round(offset*w/1853)):max(0,x+round((offset+136)*w/1853))]
+        if not crop.size:return None
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        _, mask = cv2.threshold(gray, 114, 255, cv2.THRESH_BINARY)
+        letters = cv2.findNonZero(255-mask)
+        if letters is None:return None
+        a,b,c,d = cv2.boundingRect(letters)
+        mask = cv2.copyMakeBorder(mask[b:b+d,a:a+c], 5,5,5,5,cv2.BORDER_CONSTANT,value=255)
+        try:
+            value = text(mask, fraction=True, stop=self.stop_check)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return None
+        match = re.fullmatch(r'(\d{1,3})\s*/\s*(\d{1,3})', value)
+        if match:
+            used, total = map(int, match.groups())
+            if 0 <= used <= total and total > 0:return used, total
+        return None
+
+    def _counter_advanced(self, key, before, expected):
+        from coc_bot.donation.resource_mode import elixir_is_selected
+        for _ in range(3):
+            if interrupted_sleep(self.AFTER_TAP_BATCH_S, self.stop_check):return False
+            frame = self.capture.screenshot()
+            if self._stopping() or not self._panel_visible(frame):return False
+            if not elixir_is_selected(self.config, frame):
+                session = self.inventory_parser.layout_session
+                if session is not None:session.valid = False
+                return False
+            if before is None:return False
+            after = self._read_counter(frame, key)
+            if after and before[1] == after[1] and after[0] > before[0]:
+                return expected is None or after[0]-before[0] == expected
+        return False
 
     def _finish_donation(self) -> None:
         """Close the donation panel, then leave Chat Groups if a miss opened it."""

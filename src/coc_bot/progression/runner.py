@@ -244,6 +244,8 @@ class ProgressionRunner(UpgradeRunner):
             return super().run(kind,execute=execute,expected=expected)
         state = self.state()
         if 'held_payment' in state:
+            if not execute:
+                return self.reconcile_held(state)
             return {'status':'needs_review','message':'Home upgrades are held for review of an earlier payment'}
         if state.get('pending'):
             if not isinstance(state['pending'],dict):

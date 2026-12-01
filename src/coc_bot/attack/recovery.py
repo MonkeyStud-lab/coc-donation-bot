@@ -244,12 +244,16 @@ def accept_automatic_home_camera(session):
     return True
 
 
-def can_recover_returning_attack(config):
+def can_recover_returning_attack(config, *, allow_search=False):
     """A post-battle relaunch must not interrupt a different pending action."""
     if config.dry_run:
         return False
     state = AttackCheckpoint(config).load()
-    if state is None or state['phase'] != 'returning_home':
+    if state is None:
+        return False
+    search = (allow_search and state['phase'] == 'matchmaking'
+              and state.get('deployment_possible') is False and not state.get('entered_opponent'))
+    if state['phase'] != 'returning_home' and not search:
         return False
     from coc_bot.accounts.store import read
     from coc_bot.builder_base.runner import pending as builder_pending

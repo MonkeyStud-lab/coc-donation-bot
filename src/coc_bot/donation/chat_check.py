@@ -20,6 +20,8 @@ def peek_requests(capture, navigator, monitor, stop):
     if stop():return None
     if not navigator.classifier._clan_chat_anchor_visible(frame):
         raise ChatCheckUnverified('Clan chat could not be verified before checking requests')
+    if not monitor.can_read_requests():
+        raise ChatCheckUnverified('Donate button template is unavailable')
     request=monitor.find_donate_request(frame)
     if request is not None or stop():return request
     # Do not infer "no requests" from an old chat scroll position. The native

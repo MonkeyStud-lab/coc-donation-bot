@@ -209,12 +209,26 @@ def gold_pass_offer_close_button(frame):
                                           ('hammer_jam_close',(1520,50,1650,175))]))
 
 
+def black_friday_close_button(frame):
+    chrome = [('black_friday_heading', (650, 60, 1200, 165)),
+              ('black_friday_close', (1520, 55, 1650, 180))]
+    point = _announcement_close(frame, chrome)
+    if point is None:return None
+    if _announcement_close(frame, [*chrome, ('black_friday_message', (480,625,1370,755))]):
+        return point
+    # The last-chance edition changes the headline and artwork. Require the
+    # original store chrome and an explicitly labelled free dismissal control.
+    from coc_bot.vision.ocr import read_short_label
+    image = cv2.resize(frame,(1853,1048))
+    button = image[849:917,786:1064]
+    green = cv2.inRange(cv2.cvtColor(button,cv2.COLOR_BGR2HSV),(30,90,80),(90,255,255))
+    if green.mean()/255 > .28 and read_short_label(button) == 'dismiss':
+        return point
+    return None
+
+
 def home_announcement_close_button(frame):
-    return (_announcement_close(frame, [
-                ('black_friday_heading', (650, 60, 1200, 165)),
-                ('black_friday_message', (480, 625, 1370, 755)),
-                ('black_friday_close', (1520, 55, 1650, 180)),
-            ]) or hammer_jam_close_button(frame) or gold_pass_offer_close_button(frame)
+    return (black_friday_close_button(frame) or hammer_jam_close_button(frame) or gold_pass_offer_close_button(frame)
             or mass_mommas_close_button(frame) or town_hall_19_close_button(frame))
 
 
@@ -284,6 +298,11 @@ def defense_results_return_button(frame):
 def home_star_bonus_button(frame):
     """Acknowledge delivered Home Village loot, never an offer or purchase."""
     if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:return None
+    claim = _announcement_close(frame, [
+        ('claim_bonus_title',(540,152,1310,286)),
+        ('claim_bonus_treasury',(600,463,1250,558)),
+        ('claim_bonus_close',(765,750,1090,900))])
+    if claim is not None:return claim
     image=cv2.resize(frame,(1853,1048));point=None
     for name,box in [('home_star_bonus_title',(560,60,1320,160)),
                      ('home_star_bonus_message',(640,410,1570,490)),

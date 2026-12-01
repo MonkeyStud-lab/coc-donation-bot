@@ -21,6 +21,20 @@ from coc_bot.vision.screens import ScreenType
 
 
 class CheckpointTests(TestCase):
+    def test_startup_can_recover_own_search_before_identity_check(self):
+        from coc_bot.attack.recovery import can_recover_returning_attack
+        with TemporaryDirectory() as folder:
+            cfg = replace(load_config(), data_dir=Path(folder), dry_run=False)
+            checkpoint = AttackCheckpoint(cfg)
+            checkpoint.begin('matchmaking')
+            self.assertFalse(can_recover_returning_attack(cfg))
+            self.assertTrue(can_recover_returning_attack(cfg, allow_search=True))
+            checkpoint.update(entered_opponent=True)
+            self.assertFalse(can_recover_returning_attack(cfg, allow_search=True))
+            checkpoint.update(entered_opponent=False)
+            atomic_json(cfg.data_dir/'reinforcements/state.json',{'status':'send_unconfirmed'})
+            self.assertFalse(can_recover_returning_attack(cfg, allow_search=True))
+
     def test_abrupt_process_exit_preserves_intent(self):
         with TemporaryDirectory() as folder:
             code = """
@@ -320,13 +334,17 @@ class RecoveryTests(TestCase):
         bot = Mock()
         bot.config = self.config
         bot.should_stop.return_value = False
-        with patch('coc_bot.attack.planned_farmer.context', return_value=self.session), \
-                patch('coc_bot.attack.recovery.recover_attack') as recover, \
-                patch('coc_bot.vision.recorder.stop'):
-            recover.side_effect = lambda *args, **kwargs: bot._run_inner.assert_not_called()
-            DonationBot.run_owned(bot)
-        recover.assert_called_once_with(self.session, tracker=bot.tracker, verify_account=True)
-        bot._run_inner.assert_called_once()
+        for phase in ('returning_home', 'matchmaking'):
+            with self.subTest(phase=phase):
+                self.checkpoint.update(phase, deployment_possible=phase=='returning_home', entered_opponent=False)
+                bot.reset_mock()
+                with patch('coc_bot.attack.planned_farmer.context', return_value=self.session), \
+                        patch('coc_bot.attack.recovery.recover_attack') as recover, \
+                        patch('coc_bot.vision.recorder.stop'):
+                    recover.side_effect = lambda *args, **kwargs: bot._run_inner.assert_not_called()
+                    DonationBot.run_owned(bot)
+                recover.assert_called_once_with(self.session, tracker=bot.tracker, verify_account=True)
+                bot._run_inner.assert_called_once()
 
     def test_generic_screen_labels_never_authorize_back(self):
         self.nav.classify.return_value='matchmaking'

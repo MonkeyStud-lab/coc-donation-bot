@@ -206,9 +206,10 @@ class AttackFarmer:
                 )
             else:
                 logger.warning("Did not reach battle field — aborting without deploy")
-                self._gs(GameState.RETURNING_HOME, "matchmaking timeout")
-                self.attack_nav.return_home_from_attack()
-                self._abort_to_chat()
+                # Keep the search checkpoint until its native cancel and Home
+                # are verified. Changing phase here disables search recovery.
+                from coc_bot.attack.recovery import recover_attack
+                recover_attack(context(self), tracker=self.tracker)
                 return FarmResult(False, self.attack_nav.match_failure_reason or "matchmaking timeout")
 
         self._gs(GameState.IN_BATTLE, "battlefield ready")

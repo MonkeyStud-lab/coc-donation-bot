@@ -97,17 +97,42 @@ class RotationStore:
     def pause(self, now):
         state=self.load();state['paused_at']=now;write(self.path,state)
 
-    def upgrade_held(self, state, account):
-        held = state['visits'].get(account['id'], {}).get('held_upgrade_at')
-        if not held:
-            return False
+    def held_receipt(self, state, account):
         ledger = read(self.accounts.profile(account)/'data/upgrades/state.json', {})
-        return any(isinstance(receipt, dict) and receipt.get('at') == held
-                   for receipt in (ledger.get('pending'), ledger.get('held_payment')))
+        if 'held_payment' in ledger:
+            return ledger['held_payment']
+        held = state['visits'].get(account['id'], {}).get('held_upgrade_at')
+        receipt = ledger.get('pending')
+        if held and isinstance(receipt, dict) and receipt.get('at') == held:
+            return receipt
+        return None
+
+    def upgrade_held(self, state, account):
+        return 'donating' not in account['roles'] and self.held_receipt(state, account) is not None
+
+    def review_due(self, state, now, excluded):
+        if daytime_donation_watch(state, now):
+            return None
+        for account in self.accounts.load()['accounts']:
+            if account['id'] == excluded or 'donating' in account['roles'] or not account['roles']:
+                continue
+            if self.hold_review_ready(state, now, account):
+                return account
+        return None
+
+    def hold_review_ready(self, state, now, account):
+        visit = state['visits'].get(account['id'], {})
+        if now < visit.get('next_hold_review_at', 0):
+            return False
+        receipt = self.held_receipt(state, account)
+        return isinstance(receipt, dict) and receipt.get('kind') in ('buildings','research','pets')
 
     def next_account(self, now, *, current_id=None):
         state=self.load()
         excluded=(current_id or self.accounts.load()['active']) if state['task_driven'] else state['primary_id']
+        review = self.review_due(state, now, excluded)
+        if review is not None:
+            return review
         due = self.next_farming_account(state, now, excluded)
         if due is not None:
             return due
@@ -349,6 +374,7 @@ class AccountFleet:
                 if self.rotation.farming_due(state, account, now):
                     return False
                 target = self.rotation.next_farming_account(state, now, account['id'])
+                target = self.rotation.review_due(state, now, account['id']) or target
                 if target is not None:
                     self._visit_suspended = bool(visit and not visit.complete())
                     self._next = target['id']
@@ -495,10 +521,44 @@ class AccountFleet:
                            account['nickname'], receipt.get('name'))
             return receipt
         state = self.rotation.load()
-        state['visits'].setdefault(account['id'], {})['held_upgrade_at'] = receipt['at']
+        state['visits'].setdefault(account['id'], {}).update(
+            held_upgrade_at=receipt['at'], next_hold_review_at=self.clock()+1800)
         state.pop('donation_detour', None)
         write(self.rotation.path, state)
         logger.warning('Upgrade held for {}: {}. Returning to {}', account['nickname'], receipt['name'], main['nickname'])
+        return receipt
+
+    def _review_held_upgrade(self, account):
+        from coc_bot.accounts.navigation import verify_session
+        from coc_bot.accounts.startup import unresolved
+        from coc_bot.upgrades.runner import UpgradeRunner
+        bot = self.current
+        cfg = bot.config
+        runner = UpgradeRunner(cfg, bot.capture, bot.nav_input, bot.navigator, bot.should_stop)
+        ledger = runner.state()
+        state = self.rotation.load()
+        receipt = self.rotation.held_receipt(state, account)
+        other = unresolved(cfg)
+        layout = read(cfg.data_dir/'layouts/state.json', {})
+        if (not receipt or cfg.account_tag != account['tag'] or other and other != receipt
+                or layout.get('pending') or layout.get('last_survey', {}).get('payment')
+                or read(cfg.data_dir/'builder_base/upgrades.json', {}).get('pending')
+                or read(cfg.data_dir/'reinforcements/state.json', {}).get('status') in ('send_pending','send_unconfirmed')):
+            raise ValueError('Another unfinished action blocks this upgrade review')
+        verify_session(bot, bot.should_stop)
+        key = 'held_payment' if 'held_payment' in ledger else 'pending'
+        if bot.should_stop() or ledger.get(key) != receipt:
+            return receipt
+        result = runner.reconcile_held(ledger, key=key)
+        state = self.rotation.load()
+        visit = state['visits'].setdefault(account['id'], {})
+        if result['status'] == 'recovered':
+            visit.pop('held_upgrade_at', None)
+            visit.pop('next_hold_review_at', None)
+        else:
+            visit['next_hold_review_at'] = self.clock()+1800
+        write(self.rotation.path, state)
+        logger.info('Read-only upgrade review for {}: {}', account['nickname'], result['status'])
         return receipt
 
     def _finish_switch(self, session, lease, *, resume):
@@ -603,7 +663,19 @@ class AccountFleet:
                         from coc_bot.runtime.verification import UpgradeNeedsReview
                         held = None
                         try:
-                            self.current.run_owned()
+                            schedule = self.rotation.load()
+                            if self.rotation.upgrade_held(schedule, account):
+                                held = self._review_held_upgrade(account)
+                                self._next = main['id']
+                                self._visit_suspended = True
+                            else:
+                                if ('donating' in account['roles'] and not daytime_donation_watch(schedule, self.clock())
+                                        and self.rotation.hold_review_ready(schedule, self.clock(), account)
+                                        and not self.current.config.dry_run):
+                                    from coc_bot.accounts.startup import unresolved
+                                    if not unresolved(self.current.config):
+                                        self._review_held_upgrade(account)
+                                self.current.run_owned()
                         except UpgradeNeedsReview as exc:
                             held = self._hold_upgrade(account, main, exc.receipt)
                             if not held:

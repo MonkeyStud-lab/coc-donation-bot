@@ -65,7 +65,7 @@ class ChatMonitor:
         return img
 
     def can_read_requests(self) -> bool:
-        return self._load_donate_template() is not None
+        return self._load_donate_button() is not None
 
     def _prune_handled(self) -> None:
         now = time.time()

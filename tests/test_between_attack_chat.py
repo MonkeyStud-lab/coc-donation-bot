@@ -8,6 +8,15 @@ from coc_bot.attack.farmer import FarmResult
 
 
 class BetweenAttackChatTests(unittest.TestCase):
+    def test_missing_donate_template_blocks_empty_chat_result(self):
+        from coc_bot.donation.chat_check import ChatCheckUnverified
+        nav, monitor = Mock(), Mock()
+        monitor.can_read_requests.return_value = False
+        with self.assertRaises(ChatCheckUnverified):
+            peek_requests(Mock(), nav, monitor, lambda:False)
+        monitor.find_donate_request.assert_not_called()
+        nav.seek_donation_requests_step.assert_not_called()
+
     def test_unresolved_payment_exits_without_generic_navigation_or_retries(self):
         from coc_bot.config import load_config
         from coc_bot.runtime.verification import ActionNeedsReview

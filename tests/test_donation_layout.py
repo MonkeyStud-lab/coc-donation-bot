@@ -148,6 +148,7 @@ class AutomaticDonationLayout(TestCase):
 
     def test_complete_request_rechecks_after_each_tap_without_grid_calibration(self):
         executor = self.executor()
+        executor._read_counter = Mock(side_effect=[(0,40),(5,40),(5,40)])
         self.config.templates['donation_elixir_selected'] = 'selected.png'
         self.config.rois['donation_elixir_selected'] = [.6, .1, .1, .1]
         self.config.bar_max_scroll_attempts = 0

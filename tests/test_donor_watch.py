@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -93,6 +94,8 @@ class DaytimeIdleAttackTests(unittest.TestCase):
         self.addCleanup(patches.close)
         patches.enter_context(patch('coc_bot.bot.time.monotonic', side_effect=lambda:self.now))
         patches.enter_context(patch('coc_bot.bot.interrupted_sleep', return_value=False))
+        from coc_bot.donation.chat_check import peek_requests
+        self.real_peek = peek_requests
         self.peek = patches.enter_context(patch('coc_bot.donation.chat_check.peek_requests', return_value=None))
 
     def tick(self, seconds):
@@ -157,3 +160,38 @@ class DaytimeIdleAttackTests(unittest.TestCase):
         self.bot.navigator.seek_donation_requests_step.return_value = 'jump'
         self.tick(600)
         self.bot._maybe_run_farm.assert_called_once_with(daytime_idle=True)
+
+    def test_real_king_war_chat_at_daytime_farm_boundary(self):
+        import cv2
+        from coc_bot.config import load_config
+        from coc_bot.donation.chat_monitor import ChatMonitor
+        from coc_bot.donation.navigator import Navigator
+        # Restore the production peek for this replay. Only time and device I/O
+        # are simulated. Both images came from King War's retained chat frames.
+        self.peek.side_effect = self.real_peek
+        root = Path(__file__).parent/'fixtures/requests'
+        quiet, request = [cv2.imread(str(root/f'donor-chat-{name}.png')) for name in ('quiet','request')]
+        bot = self.bot
+        bot.config = load_config()
+        bot.config.templates_dir = root
+        bot.config.templates = {'clan_chat':'clan_chat.png', 'donate_button':'donate_button.png'}
+        bot.config.rois = {'chat_requests':[.247706422,.153625954,.109012412,.69942748]}
+        bot.config.scan_interval_ms = (0,0)
+        inputs = Mock()
+        inputs.client.stop_check = lambda:False
+        bot.navigator = Navigator(bot.config,bot.capture,inputs)
+        bot.chat_monitor = ChatMonitor(bot.config,bot.capture,inputs)
+        bot.capture.screenshot.return_value = quiet
+        self.tick(0)
+        self.tick(599)
+        bot._maybe_run_farm.assert_not_called()
+        self.tick(600)
+        bot._maybe_run_farm.assert_called_once_with(daytime_idle=True)
+        self.tick(601)
+        # A request arrives between the ordinary two-frame scan and final peek.
+        bot._state = 'scan_chat'
+        bot.capture.screenshot.side_effect = [quiet,quiet,request]
+        self.tick(1201)
+        self.assertEqual(bot._state,'open_donation')
+        self.assertEqual(bot._maybe_run_farm.call_count,1)
+        inputs.tap.assert_not_called()

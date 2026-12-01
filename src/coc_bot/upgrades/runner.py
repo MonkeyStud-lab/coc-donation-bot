@@ -181,9 +181,7 @@ class UpgradeRunner:
         return {'kind':kind,'availability':availability,'balances':balances,
                 'recommendations':choices,'section_complete':end}
 
-    def _verify_pending(self, state, kind, frame):
-        pending=state.get('pending')
-        if not pending: return True
+    def _pending_running(self, pending, kind, frame):
         if pending.get('kind') != kind: return False
         active=self.reader.active_names(frame,kind='pets') if kind=='pets' else self.reader.active_names(frame)
         available=self.reader.availability(frame,kind)
@@ -192,7 +190,12 @@ class UpgradeRunner:
         busy=available is not None and available[0] < pending.get('free_before',0)
         count=sum(name==compact(pending.get('name','')) for name in active)
         new_timer=count>pending.get('active_before',0)
-        if new_timer and busy:
+        return new_timer and busy
+
+    def _verify_pending(self, state, kind, frame):
+        pending=state.get('pending')
+        if not pending: return True
+        if self._pending_running(pending, kind, frame):
             pending['phase']='confirmed'
             state['last_completed']=pending
             state.pop('pending',None)
@@ -239,11 +242,52 @@ class UpgradeRunner:
         write_json(self.path, state)
         return True
 
+    def reconcile_held(self, state, *, key='held_payment'):
+        """Inspect the original purchase once. Keep the durable hold until proof."""
+        receipt = state.get(key)
+        blocked = {'status': 'needs_review', 'message': 'Home upgrade payment remains held'}
+        if (not isinstance(receipt, dict) or self.stopped() or getattr(self.config, 'dry_run', False)
+                or (key == 'held_payment' and 'pending' in state)
+                or not receipt.get('name') or type(receipt.get('free_before')) is not int
+                or type(receipt.get('active_before')) is not int):
+            return blocked
+        kind = receipt.get('kind')
+        if kind not in ('buildings', 'research', 'pets'):
+            return blocked
+        # Both proof routines write only on confirmation. Never put this
+        # temporary pending key on disk or enter a purchase routine.
+        review = state.copy()
+        review['pending'] = dict(review.pop(key))
+        try:
+            try:
+                frame = self.open_menu(kind)
+            except ValueError as exc:
+                logger.info('Held upgrade menu could not be read: {}', exc)
+                return blocked
+            if frame is None or self.stopped():
+                return {'status': 'stopped'}
+            if self.reader.menu_kind(frame) != kind:
+                return blocked
+            if self._pending_running(receipt, kind, frame):
+                if self.wait():return {'status':'stopped'}
+                fresh = self.capture.screenshot()
+                if (not self.stopped() and self.reader.menu_kind(fresh) == kind
+                        and self._verify_pending(review, kind, fresh)):
+                    return {'status': 'recovered', 'message': 'Held upgrade timer verified twice'}
+            elif self._completed_research(review, frame):
+                return {'status': 'recovered', 'message': 'Held upgrade verified from the village'}
+            return blocked
+        finally:
+            if not self.stopped():
+                self.close()
+
     def run(self, kind, *, execute=False, expected=None):
         if kind not in ('buildings','research','pets'): raise ValueError('Unknown upgrade category')
         if self.stopped(): return {'status':'stopped'}
         state=self.state()
         if 'held_payment' in state:
+            if not execute:
+                return self.reconcile_held(state)
             return {'status':'needs_review','message':'Home upgrades are held for review of an earlier payment'}
         if (type(self) is UpgradeRunner and kind=='buildings' and not state.get('pending')
             and getattr(self.config,'upgrade_lab_priority',False)):

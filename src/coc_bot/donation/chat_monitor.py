@@ -64,6 +64,9 @@ class ChatMonitor:
         self._donate_template = img
         return img
 
+    def can_read_requests(self) -> bool:
+        return self._load_donate_template() is not None
+
     def _prune_handled(self) -> None:
         now = time.time()
         expired = [k for k, until in self._handled.items() if now >= until]

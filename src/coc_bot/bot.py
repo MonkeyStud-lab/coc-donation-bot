@@ -107,6 +107,7 @@ class DonationBot:
         from coc_bot.runtime.visits import Visit
         self._visit = Visit(self.config)
         self._visit_chat_pending=True
+        self._daytime_quiet_since = None
         self._farm_chat_check_due=False
 
         # Stop button interrupts long waits (chat navigation, farming, and donations).
@@ -382,8 +383,9 @@ class DonationBot:
             if not (layout.get('pending') or layout.get('last_survey', {}).get('payment')
                     or read(self.config.data_dir / 'upgrades/state.json', {}).get('pending')):
                 self._visit_chat_pending = False
-                self._chat_tick()
+                self._daytime_donor_tick()
                 return
+        self._daytime_quiet_since = None
         if (visit and getattr(self,'_visit_chat_pending',False)
             and getattr(self.config,'donation_enabled',True)
             and not read(self.config.data_dir/'upgrades/state.json',{}).get('pending')
@@ -503,13 +505,42 @@ class DonationBot:
 
         self._chat_tick()
 
-    def _chat_tick(self, *, scan_only=False):
+    def _daytime_donor_tick(self):
+        from coc_bot.donation.chat_check import ChatCheckUnverified, peek_requests
+
+        since = self._daytime_quiet_since
+        # A failed capture, donation, or recovery must start a fresh quiet period.
+        self._daytime_quiet_since = None
+        started = time.monotonic()
+        if not self._chat_tick(require_empty=True):
+            return
+        since = started if since is None else since
+        if time.monotonic() - since < 600:
+            self._daytime_quiet_since = since
+            return
+        if self._settings_stop_ready() or not self._fleet_donation_watch():
+            return
+        try:
+            request = peek_requests(self.capture, self.navigator, self.chat_monitor, self.should_stop)
+        except ChatCheckUnverified:
+            return
+        if self.should_stop() or self._settings_stop_ready():
+            return
+        if request is not None:
+            if self._should_handle_request(request):
+                self._pending_request = request
+                self._set_state('open_donation')
+            return
+        logger.info('Daytime donor: ten quiet minutes verified; checking eligibility for one farming attack')
+        self._maybe_run_farm(daytime_idle=True)
+
+    def _chat_tick(self, *, scan_only=False, require_empty=False):
         started=time.monotonic()
         verified=False
         if scan_only or self._state == "scan_chat":
-            verified=self._do_scan_chat() is True
+            verified=self._do_scan_chat(require_empty=require_empty) is True
         elif self._state == "scroll_chat":
-            verified=self._do_scroll_chat() is True
+            verified=self._do_scroll_chat(require_empty=require_empty) is True
         elif self._state == "open_donation":
             self._do_open_donation()
         elif self._state == "donate":
@@ -525,6 +556,8 @@ class DonationBot:
         interrupted_sleep(random.uniform(lo, hi) / 1000.0, self.should_stop)
         if verified and not self.should_stop():
             getattr(self,'_fleet_chat_seconds',lambda _:None)(time.monotonic()-started)
+            return True
+        return False
 
     def _layout_runner(self):
         from types import SimpleNamespace
@@ -801,11 +834,15 @@ class DonationBot:
         logger.info('Between attacks: clan chat check complete')
         return False
 
-    def _maybe_run_farm(self) -> bool:
+    def _maybe_run_farm(self, *, daytime_idle=False) -> bool:
         """Run one farm cycle if due. Returns True if farm work was attempted."""
         if self._state in ("donate", "open_donation"):
             return False
-        if not self._farm_due():
+        if daytime_idle:
+            if (not self.config.farm_enabled or not self.config.farm_calibrated or self.config.dry_run
+                    or time.monotonic() < self._farm_fail_cooldown_until):
+                return False
+        elif not self._farm_due():
             return False
 
         manual = self._farm_requested
@@ -887,7 +924,7 @@ class DonationBot:
             self.game_state.transition(GameState.RECOVERING, reason="return from farm still unverified")
         self._set_state("scan_chat")
         self._last_anti_idle = time.monotonic()
-        if not manual and not self._stop_requested and pace is None:
+        if not manual and not self._stop_requested and pace is None and not daytime_idle:
             state=self._resource_state()
             if result.success:
                 from coc_bot.runtime.resource_farming import record_outcome,decide
@@ -1007,7 +1044,7 @@ class DonationBot:
             logger.warning("Could not reopen clan chat")
         return ok
 
-    def _do_scan_chat(self) -> bool:
+    def _do_scan_chat(self, *, require_empty=False) -> bool:
         frame = self.capture.screenshot()
         self._maybe_save_debug(frame, "scan")
 
@@ -1017,6 +1054,9 @@ class DonationBot:
 
         # Re-capture after a possible reopen so Donate search uses a fresh frame.
         frame = self.capture.screenshot()
+        if require_empty and (not self.navigator.classifier._clan_chat_anchor_visible(frame)
+                              or not self.chat_monitor.can_read_requests()):
+            return False
         request = self.chat_monitor.find_donate_request(frame)
         if request is None:
             self._set_state("scroll_chat")
@@ -1028,19 +1068,22 @@ class DonationBot:
                 request.kind.value,
             )
             self.chat_monitor.mark_handled(request)
-            return True
+            return not require_empty
 
         self._pending_request = request
         self._set_state("open_donation")
-        return True
+        return not require_empty
 
-    def _do_scroll_chat(self) -> bool:
+    def _do_scroll_chat(self, *, require_empty=False) -> bool:
         frame = self.capture.screenshot()
         if not self._ensure_chat_open(frame):
             self._set_state("scan_chat")
             return False
 
         frame = self.capture.screenshot()
+        if require_empty and (not self.navigator.classifier._clan_chat_anchor_visible(frame)
+                              or not self.chat_monitor.can_read_requests()):
+            return False
         request = self.chat_monitor.find_donate_request(frame)
         if request is not None:
             if not self._should_handle_request(request):
@@ -1052,10 +1095,10 @@ class DonationBot:
             else:
                 self._pending_request = request
                 self._set_state("open_donation")
-            return True
-        self.navigator.seek_donation_requests_step(frame, self._has_donate_request)
+            return not require_empty
+        action = self.navigator.seek_donation_requests_step(frame, self._has_donate_request)
         self._set_state("scan_chat")
-        return True
+        return not require_empty or action == 'none'
 
     def _do_open_donation(self) -> None:
         if not hasattr(self, "_pending_request"):

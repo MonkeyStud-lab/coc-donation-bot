@@ -59,6 +59,34 @@ class RotationTests(unittest.TestCase):
         write(ledger, {'last_completed':receipt})
         self.assertEqual(self.rotation.next_account(100), self.other)
 
+    def test_construction_preview_blocks_handoff_but_closed_purchase_is_held(self):
+        from coc_bot.accounts.store import read
+        from coc_bot.progression.runner import ProgressionRunner
+        from coc_bot.vision.screens import ScreenType
+        self.configure()
+        data = self.store.profile(self.other)/'data'
+        cfg = SimpleNamespace(data_dir=data, account_tag=self.other['tag'])
+        receipt = dict(at=1, kind='construction', phase='confirming', name='Bomb', cost=400)
+        path = data/'upgrades/state.json'
+        write(path, {'pending':receipt})
+        fleet = AccountFleet(self.store, RunOptions())
+        bot = fleet.current = Mock(config=cfg)
+        bot.should_stop.return_value = False
+        bot.navigator.classifier.classify.return_value = ScreenType.HOME
+        bot.navigator.classifier.looks_like_blocking_popup.return_value = False
+        with patch('coc_bot.vision.battle_menu.home_build_control_visible',return_value=True), \
+             patch('coc_bot.accounts.navigation.verify_session') as identity, \
+             patch('coc_bot.progression.construction.controls',side_effect=[{'confirm':(1,2)},None,None]):
+            self.assertIsNone(fleet._hold_upgrade(self.other,self.main,receipt))
+            identity.assert_not_called()
+            self.assertEqual(read(path,{}), {'pending':receipt})
+            self.assertEqual(fleet._hold_upgrade(self.other,self.main,receipt), receipt)
+            identity.assert_called_once()
+        self.assertEqual(read(path,{}), {'held_payment':receipt})
+        runner = ProgressionRunner(cfg, Mock(), Mock(), Mock())
+        self.assertEqual(runner.run('buildings',execute=True)['status'], 'needs_review')
+        runner.input.tap.assert_not_called()
+
     def test_primary_donor_holds_payment_across_restart_without_blocking_rotation(self):
         from coc_bot.progression.runner import ProgressionRunner
         from coc_bot.upgrades.runner import UpgradeRunner

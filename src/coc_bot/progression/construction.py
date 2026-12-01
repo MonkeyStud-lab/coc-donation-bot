@@ -147,6 +147,9 @@ class Construction:
 
     def start(self, row, before):
         r = self.runner
+        ledger = r.state()
+        if ledger.get('pending') or 'held_payment' in ledger:
+            return {'status':'needs_review','message':'An existing payment blocks construction'}
         located = r.find_row(row)
         if located is None: return {'status':'changed','message':'New-building row changed'}
         fresh,frame = located
@@ -183,11 +186,25 @@ class Construction:
         if r.stopped():return {'status':'needs_review','pending':state['pending']}
         r.input.tap(*placement['confirm'],jitter=0)
         if r.wait(1.2):return {'status':'needs_review','pending':state['pending']}
-        screen = r.capture.screenshot()
-        after = balance_amount(crop(screen,normal[row['currency']]),r.stop)
-        if controls(screen) is not None or after != balance-row['cost']:
-            return {'status':'needs_review','message':'Construction outcome is uncertain; repeat purchases are blocked'}
-        state['last_completed'] = state.pop('pending') | {'phase':'confirmed'}
+        expected = balance - row['cost']
+        matches = 0
+        for observation in range(5):
+            if r.stopped() or (observation and r.wait(.5)):
+                return {'status':'needs_review','pending':state['pending']}
+            screen = r.capture.screenshot()
+            after = balance_amount(crop(screen, normal[row['currency']]), r.stop)
+            preview = self.controls(screen)
+            matches = matches + 1 if preview is None and after == expected else 0
+            if matches == 2:
+                break
+        else:
+            from coc_bot.runtime.verification import save_frame
+            save_frame(r.config, 'construction-after-payment', screen)
+            return {'status':'needs_review',
+                    'message':f'Construction unverified: expected {expected} {row["currency"]}, '
+                              f'last read {after}, preview visible={preview is not None}; payment retained'}
+        state['last_completed'] = state.pop('pending') | {
+            'phase':'confirmed', 'verified_by':'settled_debit_and_preview_closed', 'balance_after':after}
         from coc_bot.layouts.runner import dirty
         dirty(r.config)
         write_json(r.path,state)

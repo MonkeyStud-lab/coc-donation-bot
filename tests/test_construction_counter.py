@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import cv2
 from coc_bot.accounts.store import read
 from coc_bot.progression.construction import Construction,controls
@@ -64,3 +64,24 @@ class ConstructionCounterTests(TestCase):
    result=c.start(row,before)
    self.assertEqual(result['status'],'changed');self.assertFalse(r.path.exists())
    self.assertNotIn((969,206),[call.args for call in r.input.tap.call_args_list])
+
+ def test_confirmation_waits_for_settled_debit_without_rebuying(self):
+  with TemporaryDirectory() as root:
+   r,c,row,before=self.runner(root);expected=before['balances']['elixir']-row['cost']
+   c.controls=Mock()
+   with patch('coc_bot.progression.construction.balance_amount',
+              side_effect=[before['balances']['elixir'],None,expected,expected-1,expected,expected]):
+    c.controls.side_effect=[{'confirm':(964,206)},None,None,None,None]
+    self.assertEqual(c.start(row,before)['status'],'started')
+   self.assertEqual(r.input.tap.call_count,2)
+   self.assertEqual(r.state()['last_completed']['balance_after'],expected)
+
+ def test_unsettled_debit_blocks_a_second_purchase(self):
+  with TemporaryDirectory() as root:
+   r,c,row,before=self.runner(root)
+   c.controls=Mock(return_value=None)
+   with patch('coc_bot.progression.construction.balance_amount',return_value=before['balances']['elixir']):
+    self.assertEqual(c.start(row,before)['status'],'needs_review')
+    self.assertEqual(c.start(row,before)['status'],'needs_review')
+   self.assertEqual(r.input.tap.call_count,2)
+   self.assertEqual(r.state()['pending']['name'],'Workshop')

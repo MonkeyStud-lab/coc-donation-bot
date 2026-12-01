@@ -102,8 +102,8 @@ class RotationStore:
         if not held:
             return False
         ledger = read(self.accounts.profile(account)/'data/upgrades/state.json', {})
-        pending = ledger.get('pending')
-        return isinstance(pending, dict) and pending.get('at') == held
+        return any(isinstance(receipt, dict) and receipt.get('at') == held
+                   for receipt in (ledger.get('pending'), ledger.get('held_payment')))
 
     def next_account(self, now, *, current_id=None):
         state=self.load()
@@ -457,8 +457,8 @@ class AccountFleet:
         receipt = read(path, {}).get('pending') or {}
         if (not isinstance(receipt, dict)
                 or cfg.account_tag != account['tag'] or receipt != failed_receipt
-                or receipt.get('kind') not in ('research','buildings','pets')
-                or receipt.get('phase') not in ('confirming','uncertain') or not receipt.get('at')):
+                or receipt.get('kind') not in ('research','buildings','pets','construction','wall','obstacle')
+                or receipt.get('phase') not in ('confirming','uncertain','paying') or not receipt.get('at')):
             return None
         layout = read(data/'layouts/state.json', {})
         if (battle_pending(cfg) or builder_pending(cfg) or layout.get('pending')
@@ -470,6 +470,10 @@ class AccountFleet:
             if bot.should_stop():
                 return None
             frame = bot.capture.screenshot()
+            if receipt['kind'] in ('construction', 'wall', 'obstacle'):
+                from coc_bot.progression.construction import controls
+                if controls(frame) is not None or bot.navigator.classifier.looks_like_blocking_popup(frame):
+                    return None
             classifier = bot.navigator.classifier
             if (classifier.classify(frame) not in (ScreenType.HOME, ScreenType.CLAN_CHAT)
                     or not home_build_control_visible(frame)
@@ -479,14 +483,14 @@ class AccountFleet:
         verify_session(bot, bot.should_stop)
         if bot.should_stop():
             return None
+        # Keep the original intent under the upgrade runners' durable spending
+        # guard. A pending device action would also block switch recovery.
+        ledger = read(path, {})
+        if ledger.get('pending') != receipt or 'held_payment' in ledger:
+            return None
+        ledger['held_payment'] = ledger.pop('pending')
+        write(path, ledger)
         if 'donating' in account['roles']:
-            # A donor must stay available for chat. Once safely back Home, move
-            # the exact spending intent to an account-local durable hold.
-            ledger = read(path, {})
-            if ledger.get('pending') != receipt or 'held_payment' in ledger:
-                return None
-            ledger['held_payment'] = ledger.pop('pending')
-            write(path, ledger)
             logger.warning('Home upgrades held for {} pending review of {}. Donation duty can continue.',
                            account['nickname'], receipt.get('name'))
             return receipt

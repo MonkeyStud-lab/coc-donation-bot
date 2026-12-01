@@ -1098,7 +1098,11 @@ class DonationBot:
             return not require_empty
         action = self.navigator.seek_donation_requests_step(frame, self._has_donate_request)
         self._set_state("scan_chat")
-        return not require_empty or action == 'none'
+        if require_empty and action in ('jump', 'donate_visible'):
+            # The navigation badge can remain present on quiet chats. Check
+            # the destination card before counting or restarting the timer.
+            return self._do_scan_chat(require_empty=True)
+        return True
 
     def _do_open_donation(self) -> None:
         if not hasattr(self, "_pending_request"):

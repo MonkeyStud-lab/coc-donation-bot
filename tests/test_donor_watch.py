@@ -119,11 +119,15 @@ class DaytimeIdleAttackTests(unittest.TestCase):
         self.assertIsNone(self.bot._daytime_quiet_since)
         self.bot._maybe_run_farm.assert_not_called()
 
-    def test_unknown_chat_and_request_jump_reset_clock(self):
+    def test_unknown_chat_and_request_found_after_jump_reset_clock(self):
         self.tick(0)
         self.bot.navigator.seek_donation_requests_step.return_value = 'jump'
+        self.bot.chat_monitor.find_donate_request.side_effect = [None, object()]
         self.tick(600)
+        self.assertEqual(self.bot._state, 'open_donation')
         self.assertIsNone(self.bot._daytime_quiet_since)
+        self.bot._state = 'scan_chat'
+        self.bot.chat_monitor.find_donate_request.side_effect = None
         self.tick(700)
         self.bot.navigator.classifier._clan_chat_anchor_visible.return_value = False
         self.tick(1300)
@@ -147,3 +151,9 @@ class DaytimeIdleAttackTests(unittest.TestCase):
             bot.config = SimpleNamespace(farm_enabled=enabled, farm_calibrated=calibrated, dry_run=dry)
             bot._farm_fail_cooldown_until = retry
             self.assertFalse(DonationBot._maybe_run_farm(bot, daytime_idle=True))
+
+    def test_empty_jump_destination_does_not_prevent_idle_attack(self):
+        self.tick(0)
+        self.bot.navigator.seek_donation_requests_step.return_value = 'jump'
+        self.tick(600)
+        self.bot._maybe_run_farm.assert_called_once_with(daytime_idle=True)

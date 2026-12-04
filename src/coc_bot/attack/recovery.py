@@ -592,8 +592,10 @@ def _recover_attack(session, *, tracker, verify_account):
         session._sleep(2.)
     if _relaunch_after_results(session, checkpoint, frame):
         return _recover_attack(session, tracker=tracker, verify_account=True)
-    if (waiting_for_reward and reward_stage is not None and checkpoint.load().get('relaunch_attempted')
+    if (waiting_for_reward and checkpoint.load().get('relaunch_attempted')
             and can_recover_returning_attack(session.config)):
-        raise _RewardQueueStalled('Earned rewards are still blocking the Home return')
+        check_stop(stop)
+        if reward_stage is not None or reward_reveal_visible(session.capture.screenshot()):
+            raise _RewardQueueStalled('Earned rewards are still blocking the Home return')
     raise RecoveryRequired('Attack recovery paused: game screen could not be verified. '
                            'Open your home village manually, then press Start. No deployment was replayed.')

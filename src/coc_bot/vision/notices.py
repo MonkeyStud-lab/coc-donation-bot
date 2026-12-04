@@ -52,7 +52,7 @@ def free_reward_skip_button(frame):
     """Skip an already-delivered reward reveal, requiring Continue and Skip."""
     if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:return None
     image=cv2.resize(frame,(1853,1048));point=None
-    for name,box in [('free_reward_continue',(785,875,1100,1010)),
+    for name,box in [('free_reward_continue',(785,830,1100,1010)),
                      ('free_reward_skip',(1590,890,1853,1010)),
                      ('free_reward_floor',(15,795,365,1048))]:
         ref=_reference(name)

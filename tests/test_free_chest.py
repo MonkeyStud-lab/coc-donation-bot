@@ -12,6 +12,13 @@ ROOT=Path(__file__).parent/'fixtures/accounts'
 
 
 class FreeChestTests(TestCase):
+    def test_skip_on_resource_summary_with_shifted_continue(self):
+        from coc_bot.vision.notices import free_reward_skip_button
+        frame = cv2.imread(str(ROOT/'elixir-chest-reward.jpg'))
+        self.assertEqual(free_reward_skip_button(frame),(1730,952))
+        frame[873:966,808:1078] = 0
+        self.assertIsNone(free_reward_skip_button(frame))
+
     def test_rare_chest_from_failed_return_requires_plaque_hall_and_hammer(self):
         from unittest.mock import patch
         frame = cv2.imread(str(ROOT/'free-chest-rare.jpg'))

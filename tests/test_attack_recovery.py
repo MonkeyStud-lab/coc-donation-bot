@@ -293,11 +293,15 @@ class RecoveryTests(TestCase):
         self.checkpoint.update('returning_home', attempts=3, entered_opponent=True)
         self.nav.classify.return_value = ScreenType.UNKNOWN
         self.session.config = replace(self.config, game_load_timeout_seconds=2)
+        def sleep(seconds):
+            self.clock += seconds
+            if seconds == 30:
+                self.session.client.stop_check = lambda: True
+        self.session._sleep.side_effect = sleep
         with patch('coc_bot.vision.notices.reward_reveal_visible', return_value=True), \
                 patch('coc_bot.adb.app.AppController') as app:
-            for _ in range(2):
-                with self.assertRaises(RecoveryRequired):
-                    recover_attack(self.session, tracker=self.tracker)
+            with self.assertRaises(AdbStopped):
+                recover_attack(self.session, tracker=self.tracker)
         app.return_value.launch.assert_called_once()
         self.tracker.mark_farm_success.assert_not_called()
 

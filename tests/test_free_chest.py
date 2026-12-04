@@ -12,6 +12,18 @@ ROOT=Path(__file__).parent/'fixtures/accounts'
 
 
 class FreeChestTests(TestCase):
+    def test_rare_chest_from_failed_return_requires_plaque_hall_and_hammer(self):
+        from unittest.mock import patch
+        frame = cv2.imread(str(ROOT/'free-chest-rare.jpg'))
+        with patch('coc_bot.upgrades.vision.text',return_value='Rare ~s'):
+            self.assertEqual(free_chest_tap_point(frame),(926,566))
+            self.assertIsNotNone(free_chest_tap_point(cv2.resize(frame,(1280,724))))
+            for x,y,w,h in ((842,735,162,56),(230,260,135,430),(730,825,370,105)):
+                changed=frame.copy()
+                changed[y:y+h,x:x+w]=0
+                self.assertIsNone(free_chest_tap_point(changed))
+            self.assertIsNone(free_chest_tap_point((frame*.45).astype('uint8')))
+
     def frame(self):return cv2.imread(str(ROOT/'free-chest.png'))
 
     def test_known_reward_requires_native_prompt_and_independent_backdrop(self):

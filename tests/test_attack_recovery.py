@@ -194,6 +194,55 @@ class RecoveryTests(TestCase):
         with self.assertRaisesRegex(RecoveryRequired,'anchor'): recover_attack(self.session,tracker=self.tracker)
         self.assertTrue(self.checkpoint.path.exists()); self.tracker.mark_farm_success.assert_not_called()
 
+    def test_verified_reward_queue_can_outlast_four_minutes_after_aborted_attack(self):
+        self.checkpoint.update('returning_home', deployment_possible=False,entered_opponent=True,
+                               abort_end_taps=1,relaunch_attempted=True,attempts=3)
+        self.session._sleep.side_effect = lambda _:setattr(self,'clock',self.clock+15)
+        self.mocks[2].side_effect = lambda _:self.clock>=300
+        self.nav.classifier._clan_chat_anchor_visible.side_effect = lambda _:self.clock>=300
+        with patch('coc_bot.progression.home.recover_reward_summary',side_effect=lambda *_:self.clock%30==15), \
+                patch('coc_bot.progression.home.recover_free_chest',return_value=True), \
+                patch('coc_bot.accounts.navigation.verify_session') as identity, \
+                patch('coc_bot.adb.app.AppController') as app:
+            self.assertTrue(recover_attack(self.session,tracker=self.tracker))
+        identity.assert_called_once()
+        self.assertFalse(self.checkpoint.path.exists())
+        self.tracker.mark_farm_success.assert_not_called()
+        app.assert_not_called()
+
+    def test_repeated_chest_taps_do_not_extend_stall_timeout(self):
+        self.checkpoint.update('returning_home',relaunch_attempted=True,attempts=3)
+        def sleep(seconds):
+            if seconds == 30:
+                self.assertEqual(self.clock,45)
+                self.nav.classifier._clan_chat_anchor_visible.return_value = True
+            self.clock += 15
+        self.session._sleep.side_effect = sleep
+        with patch('coc_bot.progression.home.recover_reward_summary',return_value=False), \
+                patch('coc_bot.progression.home.recover_free_chest',return_value=True), \
+                patch('coc_bot.accounts.navigation.verify_session') as identity, \
+                patch('coc_bot.adb.app.AppController') as app:
+            self.assertTrue(recover_attack(self.session,tracker=self.tracker))
+        self.assertFalse(self.checkpoint.path.exists())
+        self.assertEqual(self.clock,60)
+        identity.assert_called_once()
+        app.assert_not_called()
+
+    def test_reward_backoff_honors_stop_and_other_pending_actions(self):
+        from coc_bot.attack.recovery import _RewardQueueStalled
+        self.checkpoint.update('returning_home',relaunch_attempted=True)
+        for stopped in (True,False):
+            with self.subTest(stopped=stopped):
+                self.session.client.stop_check = lambda:stopped
+                self.session._sleep.side_effect = lambda _:atomic_json(
+                    self.config.data_dir/'upgrades/state.json',{'pending':{'kind':'buildings'}})
+                with patch('coc_bot.attack.recovery._recover_attack',side_effect=_RewardQueueStalled) as attempt:
+                    with self.assertRaises(AdbStopped if stopped else RecoveryRequired):
+                        recover_attack(self.session)
+                attempt.assert_called_once()
+                self.session.input.tap.assert_not_called()
+                self.assertTrue(self.checkpoint.path.exists())
+
     def test_battle_waits_then_two_results_observations_before_tap(self):
         self.mocks[3].side_effect = [True,False,False]
         self.nav.battle_completion.detect.side_effect = [None,(480,470),(480,470)]

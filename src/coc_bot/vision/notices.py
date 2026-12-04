@@ -68,14 +68,13 @@ def free_reward_skip_button(frame):
     return point
 
 
-def _snack_anchor(image, name, bounds):
+def _reward_anchor(image, name, bounds, threshold=.98):
     x0, y0, x1, y1 = bounds
     ref = _reference(name)
     if ref is None:
         return None
     region = image[y0:y1, x0:x1]
     _, score, _, (x,y) = cv2.minMaxLoc(cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED))
-    threshold = .94 if name == 'snack_roll' else .98
     if score < threshold or region[y:y+ref.shape[0], x:x+ref.shape[1]].mean() < ref.mean()*.90:
         return None
     return x0+x+ref.shape[1]//2, y0+y+ref.shape[0]//2
@@ -83,18 +82,18 @@ def _snack_anchor(image, name, bounds):
 
 def snack_box_ready(image):
     """The earned snack box has a kitchen backdrop and remaining rolling pins."""
-    return all(_snack_anchor(image, name, bounds) for name, bounds in (
-        ('snack_pancakes', (65,550,330,760)), ('snack_spoon', (1390,500,1740,710)),
-        ('snack_roll', (730,816,1105,925))))
+    return bool(_reward_anchor(image, 'snack_pancakes', (65,550,330,760))
+                and _reward_anchor(image, 'snack_spoon', (1390,500,1740,710))
+                and _reward_anchor(image, 'snack_roll', (730,816,1105,925), .94))
 
 
 def delivered_snack_button(frame):
     if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:
         return None
     image = cv2.resize(frame,(1853,1048))
-    if not _snack_anchor(image, 'snack_delivered', (420,738,1420,850)):
+    if not _reward_anchor(image, 'snack_delivered', (420,738,1420,850)):
         return None
-    point = _snack_anchor(image, 'snack_continue', (680,817,1160,986))
+    point = _reward_anchor(image, 'snack_continue', (680,817,1160,986))
     if point:
         return round(point[0]*frame.shape[1]/1853), round(point[1]*frame.shape[0]/1048)
 
@@ -121,7 +120,9 @@ def free_chest_tap_point(frame,stop=None):
     # bright hammers and rarity label still prove this exact free reveal stage.
     ref=_reference('free_chest_tap');region=image[210:315,820:1020]
     prompted=ref is not None and cv2.matchTemplate(region,ref,cv2.TM_CCOEFF_NORMED).max()>=.94
-    if not prompted:
+    # The Rare plaque is embossed. Its edge produced extra OCR letters on
+    # kingofcoc3103 after the first strike. The hall and hammer are still required.
+    if not prompted and not _reward_anchor(image,'free_chest_rare_label',(810,705,1040,815),.95):
         from coc_bot.upgrades.vision import compact,text,crop
         try:rarity=compact(text(crop(image,(.42,.705,.59,.765)),stop=stop))
         except (OSError,RuntimeError,TimeoutError):return None

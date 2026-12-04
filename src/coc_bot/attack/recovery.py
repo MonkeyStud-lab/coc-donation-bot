@@ -23,6 +23,10 @@ class RecoveryRequired(ValueError):
     pass
 
 
+class _RewardQueueStalled(RecoveryRequired):
+    """Only verified free reward controls were blocking a journaled Home return."""
+
+
 def atomic_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +107,7 @@ def finish_attack(session, *, tracker=None):
     state = checkpoint.load()
     if state is None or state['phase'] != 'home_confirmed':
         raise RecoveryRequired('Home must be confirmed before clearing the interrupted attack')
-    if state.get('deployment_possible') or state.get('entered_opponent'):
+    if state.get('deployment_possible') or (state.get('entered_opponent') and not state.get('abort_end_taps')):
         if tracker is None:
             from coc_bot.runtime.tracker import RuntimeTracker
             tracker = RuntimeTracker(session.config)
@@ -329,6 +333,11 @@ def _relaunch_after_results(session, checkpoint, frame):
             pass  # Capture can be unavailable briefly while Clash starts.
         else:
             check_stop(stop)
+            from coc_bot.vision.notices import reward_reveal_visible
+            if nav.donation_nav is not None and reward_reveal_visible(frame):
+                # The app has loaded. The return-home loop owns the reward queue
+                # and its progress timeout, even when the queue outlasts launch.
+                return True
             # An announcement can leave the village Build button visible.
             if nav.donation_nav is not None and recover_home_overlay(nav.donation_nav, frame):
                 session._sleep(1.)
@@ -341,6 +350,21 @@ def _relaunch_after_results(session, checkpoint, frame):
 
 
 def recover_attack(session, *, tracker=None, verify_account=False):
+    delay = 30
+    while True:
+        try:
+            return _recover_attack(session, tracker=tracker, verify_account=verify_account)
+        except _RewardQueueStalled:
+            logger.warning('Waiting {}s before rechecking earned rewards; attack remains on hold', delay)
+            session._sleep(delay)
+            check_stop(session.client.stop_check)
+            if not can_recover_returning_attack(session.config):
+                raise RecoveryRequired('Another pending action blocks reward recovery')
+            verify_account = True
+            delay = min(300, delay*2)
+
+
+def _recover_attack(session, *, tracker, verify_account):
     """Recover only navigation; no army selection, map inputs or upgrade actions.
 
     Unknown screens exhaust three observation attempts and fail closed. Stalled
@@ -366,6 +390,11 @@ def recover_attack(session, *, tracker=None, verify_account=False):
     from coc_bot.vision.connection_dialog import recover_connection_error
     from coc_bot.vision.opponent_search import search_return_button
     deadline = time.monotonic()+240
+    reward_stage = None
+    reward_stall_at = None
+    reward_limit = None
+    reward_transition_until = 0.
+    waiting_for_reward = False
     frame = None
     previous = None
     previous_at = 0.
@@ -376,6 +405,7 @@ def recover_attack(session, *, tracker=None, verify_account=False):
         from coc_bot.attack.abort import leave_unstarted_opponent
         leave_unstarted_opponent(session)
     while time.monotonic() < deadline:
+        waiting_for_reward = False
         check_stop(stop)
         frame = session.capture.screenshot()
         check_stop(stop)
@@ -496,16 +526,40 @@ def recover_attack(session, *, tracker=None, verify_account=False):
             state['deployment_possible'] = True
             session._sleep(2.)
             continue
-        reward = reward_continue_button(frame, stop_check=stop)
-        if reward is not None:
-            check_stop(stop)
-            session.input.tap(*reward, jitter=0)
-            session._sleep(1.)
-            continue
         if donation is not None and state['phase'] == 'returning_home':
-            # Multiple earned chests can follow the same completed battle.
             from coc_bot.progression.home import recover_free_chest, recover_reward_summary
-            if recover_free_chest(donation, frame) or recover_reward_summary(donation, frame):
+            from coc_bot.vision.notices import reward_reveal_visible
+            # Prefer the verified free Skip when present. Each helper checks a
+            # fresh frame before input. An animation by itself only allows waiting.
+            if recover_reward_summary(donation, frame):
+                stage = 'summary'
+            elif recover_free_chest(donation, frame):
+                stage = 'chest'
+            elif reward_reveal_visible(frame):
+                stage = 'animation'
+            else:
+                stage = None
+            if stage is not None:
+                now = time.monotonic()
+                waiting_for_reward = True
+                if reward_limit is None:
+                    reward_limit = now + 900
+                if reward_stall_at is None or (stage != 'animation' and stage != reward_stage):
+                    reward_stall_at = min(now + 45, reward_limit)
+                    deadline = max(deadline, reward_stall_at)
+                if stage != 'animation':
+                    reward_stage = stage
+                    reward_transition_until = min(now + 6, reward_stall_at)
+                if now >= reward_stall_at:
+                    logger.warning('Reward recovery timed out at the {} stage', stage)
+                    break
+                session._sleep(1.)
+                continue
+        else:
+            reward = reward_continue_button(frame, stop_check=stop)
+            if reward is not None:
+                check_stop(stop)
+                session.input.tap(*reward, jitter=0)
                 session._sleep(1.)
                 continue
         if (army_confirmation_button(frame, stop_check=stop) is not None or
@@ -520,7 +574,7 @@ def recover_attack(session, *, tracker=None, verify_account=False):
             session.input.back()
             session._sleep(1.)
             continue
-        if time.monotonic() < reload_grace_until:
+        if time.monotonic() < max(reload_grace_until, reward_transition_until):
             session._sleep(1.)
             continue
         if returning:
@@ -537,6 +591,9 @@ def recover_attack(session, *, tracker=None, verify_account=False):
         cv2.imwrite(str(folder/'attack-recovery-unknown.png'), frame)
         session._sleep(2.)
     if _relaunch_after_results(session, checkpoint, frame):
-        return recover_attack(session, tracker=tracker, verify_account=True)
+        return _recover_attack(session, tracker=tracker, verify_account=True)
+    if (waiting_for_reward and reward_stage is not None and checkpoint.load().get('relaunch_attempted')
+            and can_recover_returning_attack(session.config)):
+        raise _RewardQueueStalled('Earned rewards are still blocking the Home return')
     raise RecoveryRequired('Attack recovery paused: game screen could not be verified. '
                            'Open your home village manually, then press Start. No deployment was replayed.')

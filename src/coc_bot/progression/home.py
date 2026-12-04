@@ -42,6 +42,7 @@ def recover_free_chest(nav,frame):
     if point is None or nav._stopping() or nav.__dict__.get('_free_chest_taps',0)>=60:return False
     if free_chest_tap_point(nav.capture.screenshot(),nav._stopping)!=point or nav._stopping():return False
     nav._free_chest_taps=nav.__dict__.get('_free_chest_taps',0)+1
+    nav.__dict__.pop('_resource_reward_taps', None)
     logger.info('Free reward chest — following verified Tap prompt')
     nav.input.tap(*point,jitter=0)
     return True
@@ -58,6 +59,7 @@ def recover_reward_summary(nav,frame):
     if point is None or nav._stopping() or nav.__dict__.get('_resource_reward_taps',0)>=60:return False
     if button(nav.capture.screenshot())!=point or nav._stopping():return False
     nav._resource_reward_taps=nav.__dict__.get('_resource_reward_taps',0)+1
+    nav.__dict__.pop('_free_chest_taps', None)
     logger.info('Delivered reward summary — advancing before village verification')
     nav.input.tap(*point,jitter=0)
     return True

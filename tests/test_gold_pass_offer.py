@@ -46,3 +46,17 @@ class GoldPassOfferTests(TestCase):
             covered=frame.copy();covered[ys,xs]=0
             self.assertIsNone(gold_pass_offer_close_button(covered))
         self.assertIsNone(gold_pass_offer_close_button((frame*.4).astype('uint8')))
+
+    def test_pick_rewards_offer_closes_only_the_x(self):
+        import numpy as np
+        frame = np.zeros((1048,1853,3), np.uint8)
+        frame[54:983,197:1658] = cv2.imread(str(ROOT/'gold-pass-pick.jpg'))
+        nav = SimpleNamespace(capture=Mock(), input=Mock(), _stopping=lambda: False)
+        nav.capture.screenshot.return_value = frame
+        self.assertTrue(recover_home_announcement(nav, frame))
+        nav.input.tap.assert_called_once_with(1586,120,jitter=0)
+        for x0,y0,x1,y1 in ((495,625,1360,765),(745,830,1110,950),(1520,55,1650,180)):
+            covered = frame.copy()
+            covered[y0:y1,x0:x1] = 0
+            self.assertIsNone(gold_pass_offer_close_button(covered))
+        self.assertIsNone(gold_pass_offer_close_button((frame*.4).astype('uint8')))

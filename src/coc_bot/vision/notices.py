@@ -207,7 +207,10 @@ def gold_pass_offer_close_button(frame):
                                         ('gold_pass_offer_close',(1565,65,1680,175))])
             or _announcement_close(frame, [('gold_pass_discount_title',(600,645,1250,760)),
                                           ('gold_pass_discount_message',(390,740,1440,825)),
-                                          ('hammer_jam_close',(1520,50,1650,175))]))
+                                          ('hammer_jam_close',(1520,50,1650,175))])
+            or _announcement_close(frame, [('gold_pass_pick_title',(495,625,1360,765)),
+                                          ('gold_pass_pick_action',(745,830,1110,950)),
+                                          ('black_friday_close',(1520,55,1650,180))]))
 
 
 def black_friday_close_button(frame):

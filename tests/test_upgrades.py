@@ -69,6 +69,20 @@ class UpgradeImageTests(unittest.TestCase):
     """Only isolated game controls are stored, with no account or village data."""
     fixtures=Path(__file__).with_name('fixtures')/'upgrades'
 
+    def test_poison_spell_payment_frame_requires_the_named_timer_and_close(self):
+        frame = cv2.imread(str(self.fixtures/'poison-running-controls.png'))
+        reader = UpgradeReader()
+        poison = Candidate('Poison Spell',35000,'dark_elixir',(0,0))
+        self.assertEqual(reader.purchase_response(frame,'research',poison,MagicMock()),
+                         ('running',(1642,79)))
+        for name in ('Poison', 'Haste Spell', 'Poison Lizard'):
+            self.assertFalse(reader.running_detail(frame,Candidate(name,35000,'dark_elixir',(0,0))))
+        for left,top,right,bottom in ((.79,.82,.895,.865),(.865,.04,.907,.113),(.26,.035,.73,.095)):
+            covered = frame.copy()
+            h,w = covered.shape[:2]
+            covered[round(top*h):round(bottom*h),round(left*w):round(right*w)] = 0
+            self.assertFalse(reader.running_detail(covered,poison))
+
     def test_haste_timer_and_close_survive_doubled_heading_letter(self):
         frame = cv2.imread(str(self.fixtures/'haste-running-controls.png'))
         reader = UpgradeReader()

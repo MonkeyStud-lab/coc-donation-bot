@@ -204,10 +204,22 @@ class UpgradeReader:
         return round(w*.886),round(h*.075)
 
     def running_detail(self, frame, candidate):
-        heading=detail_heading(self.label(frame,(.26,.035,.73,.095)))
-        timer=compact(self.label(frame,(.79,.82,.895,.865)))
-        return (upgrade_heading(heading,candidate).startswith('upgrading'+compact(candidate.name)+'toleve')
-                and timer=='timeleft' and self.detail_close(frame) is not None)
+        title_box = (.26,.035,.73,.095)
+        heading = detail_heading(self.label(frame, title_box))
+        if not heading.startswith('upgrading') or 'toleve' not in heading:
+            return False
+        if compact(self.label(frame,(.79,.82,.895,.865))) != 'timeleft' or self.detail_close(frame) is None:
+            return False
+        if upgrade_heading(heading,candidate).startswith('upgrading'+compact(candidate.name)+'toleve'):
+            return True
+        # The outline can double a letter in the name even on a clear timer dialog.
+        # Only accept a complete filtered title, including the exact name and level.
+        gray = cv2.cvtColor(crop(frame, title_box), cv2.COLOR_BGR2GRAY)
+        ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
+        line = cv2.copyMakeBorder(ink, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+        reading = text(line, stop=self.stop)
+        match = re.fullmatch(r'upgrading\s+(.+?)\s+to\s+level\s+[1-9][0-9]?', reading, re.I)
+        return match is not None and match[1].casefold() == candidate.name.casefold()
 
     def purchase_response(self, frame, kind, candidate, classifier):
         """Observe the game's response before closing anything or leaving the village."""

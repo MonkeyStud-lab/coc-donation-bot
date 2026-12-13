@@ -16,6 +16,72 @@ from coc_bot.accounts.service import Accounts
 
 
 class AccountsTests(TestCase):
+    @staticmethod
+    def craft_frame(name):
+        import numpy as np
+        # Only the tutorial itself is retained, with no village or account pixels.
+        panel = cv2.imread(str(Path(__file__).parent / 'fixtures/accounts' / f'craft-{name}.png'))
+        frame = np.zeros((1048, 1853, 3), np.uint8)
+        y = 452 if name in ('reveal', 'material') else 510
+        frame[y:y + panel.shape[0], 448:924] = panel
+        return frame
+
+    def test_craft_tutorial_steps_are_distinct_and_scale_with_the_frame(self):
+        from coc_bot.vision.notices import story_dialogue
+        signatures = set()
+        for name in ('equipment', 'forge', 'village', 'reveal', 'material', 'battles'):
+            with self.subTest(step=name):
+                frame = self.craft_frame(name)
+                story = story_dialogue(frame)
+                signatures.add(story['signature'])
+                x, y = story['point']
+                self.assertTrue(610 < x < 770)
+                self.assertTrue(460 < y < 509 if name == 'material' else 555 < y < 660)
+                small = cv2.resize(frame, (1280, 724), interpolation=cv2.INTER_AREA)
+                self.assertEqual(story_dialogue(small), {
+                    'point': (round(x * 1280 / 1853), round(y * 724 / 1048)),
+                    'signature': story['signature']})
+        self.assertEqual(len(signatures), 6)
+
+    def test_craft_tutorial_rejects_missing_caption_blink_and_action_buttons(self):
+        from coc_bot.vision.notices import story_dialogue
+        for name, region in [('equipment', (535, 565, 814, 633)),
+                             ('reveal', (460, 454, 914, 514)),
+                             ('reveal', (585, 550, 784, 720)),
+                             ('material', (607, 667, 764, 720)),
+                             ('material', (540, 740, 830, 752))]:
+            with self.subTest(step=name, region=region):
+                frame = self.craft_frame(name)
+                x0, y0, x1, y1 = region
+                frame[y0:y1, x0:x1] = 255
+                self.assertIsNone(story_dialogue(frame))
+        for color in ((0, 255, 0), (0, 0, 255)):
+            frame = self.craft_frame('material')
+            frame[556:636, 552:790] = color
+            self.assertIsNone(story_dialogue(frame))
+        self.assertIsNone(story_dialogue(self.craft_frame('forge') // 2))
+
+    def test_craft_tutorial_rechecks_caption_and_bounds_retries(self):
+        from coc_bot.progression.home import recover_home_overlay
+        nav = Mock()
+        nav._stopping.return_value = False
+        nav.capture.screenshot.return_value = self.craft_frame('forge')
+        self.assertFalse(recover_home_overlay(nav, self.craft_frame('equipment')))
+        reveal = self.craft_frame('reveal')
+        moved = reveal.copy()
+        moved[550:730, 595:780] = 238
+        moved[602:669, 610:761] = reveal[581:648, 610:761]
+        nav.capture.screenshot.return_value = moved
+        nav._stopping.return_value = True
+        self.assertFalse(recover_home_overlay(nav, reveal))
+        nav.input.tap.assert_not_called()
+        nav._stopping.return_value = False
+        self.assertTrue(recover_home_overlay(nav, reveal))
+        nav.input.tap.assert_called_once_with(686, 630, jitter=0)
+        self.assertTrue(recover_home_overlay(nav, reveal))
+        self.assertFalse(recover_home_overlay(nav, reveal))
+        self.assertEqual(nav.input.tap.call_count, 2)
+
     def test_settings_verification_requires_stable_tag_and_saved_account_evidence(self):
         from coc_bot.accounts.navigation import AccountNavigator
         account = {'tag': '#PYLQG', 'game_name': 'King War'}

@@ -137,6 +137,8 @@ def recover_home_overlay(nav, frame):
         key=story['signature']
         if counts.get(key,0)>=2:return False
         counts[key]=counts.get(key,0)+1
+        if key.startswith('craft_'):
+            logger.info('Advancing verified Craft Event tutorial caption {}', key)
         nav.input.tap(*story['point'],jitter=0)
         return True
     title=_white_label(frame,(.30,.075,.70,.155),nav._stopping)

@@ -349,10 +349,67 @@ def battle_menu_tip_button(frame):
     return point
 
 
+def _craft_event_dialogue(image):
+    """Recognize only the Craft Event introduction, never the crafting or trade menu."""
+    # These bubbles have different ornaments from the ordinary event story.
+    # Match the entire caption instead of lowering the generic corner thresholds.
+    if image[556:636, 456:466].mean() < 240 or image[556:636, 911:921].mean() < 240:
+        return None
+
+    def caption(panel, names):
+        gray = cv2.cvtColor(panel, cv2.COLOR_BGR2GRAY)
+        thumb = cv2.resize(gray, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+        for name in names:
+            ref = _reference('craft_' + name)
+            if ref is None:
+                continue
+            template = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
+            if cv2.matchTemplate(thumb, template, cv2.TM_CCOEFF_NORMED)[0, 0] >= .97:
+                return name
+        return None
+
+    title = caption(image[452:528, 448:924], ('producing', 'material'))
+    panel = image[452:772, 448:924] if title else image[510:686, 448:924]
+    hsv = cv2.cvtColor(panel, cv2.COLOR_BGR2HSV)
+    if (cv2.inRange(hsv, (0, 0, 190), (180, 46, 255)).mean() / 255 < .72
+            or cv2.inRange(hsv, (30, 90, 120), (90, 255, 255)).mean() / 255 > .005
+            or cv2.inRange(hsv, (0, 120, 160), (10, 255, 255)).mean() / 255 > .02):
+        return None
+    if not title:
+        line = caption(panel, ('equipment', 'forge', 'village', 'battles'))
+        return (line, (686, 598)) if line else None
+
+    # Both material panels have a dark lower rim. A heading alone is insufficient.
+    rim = image[740:752, 540:830].mean(axis=2)
+    if np.mean((rim < 165).sum(axis=0) >= 3) < .95:
+        return None
+    if title == 'material':
+        if (image[667:720, 607:764].mean(axis=2) < 80).mean() < .04:
+            return None
+        return title, (685, 484)
+
+    # The free reveal label bobs and blinks. The enclosing card stays fixed.
+    # Use a stable point and signature for the existing two-frame check.
+    ref = _reference('craft_tap')
+    if ref is None:
+        return None
+    gray = cv2.cvtColor(image[545:732, 590:782], cv2.COLOR_BGR2GRAY)
+    # Match the dark outline against the moving background, smoothing resampling noise.
+    mask = cv2.GaussianBlur(cv2.inRange(gray, 0, 96), (0, 0), 1.7)
+    template = cv2.GaussianBlur(ref[:, :, 0], (0, 0), 1.7)
+    score = cv2.matchTemplate(mask, template, cv2.TM_CCOEFF_NORMED).max()
+    return (title, (686, 630)) if score >= .90 else None
+
+
 def story_dialogue(frame):
     """Ornate speech bubbles have text, white interiors and no action buttons."""
     if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:return None
     image=cv2.resize(frame,(1853,1048))
+    craft = _craft_event_dialogue(image)
+    if craft:
+        name, (x, y) = craft
+        return {'point': (round(x * frame.shape[1] / 1853), round(y * frame.shape[0] / 1048)),
+                'signature': 'craft_' + name}
     points=[]
     for name,box in [('event_story_corner',(280,220,1480,890)),
                      ('event_story_bottom',(450,360,1670,1000))]:

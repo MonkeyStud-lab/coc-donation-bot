@@ -106,11 +106,13 @@ def read_tag(frame, box, stop=None, *, cyan=False):
         if match and len(match[1])+1==len(boxes):
             letters = list(match[1])
             for i, (letter, (x, y, w, h)) in enumerate(zip(letters, boxes[1:])):
-                if letter in '0Q':
+                if letter in '0QJU':
                     # Whole-line OCR can swap these even with the right length.
-                    # Use an independently matched glyph, never the expected tag.
+                    # Only resolve the same pair with an independently matched
+                    # glyph. The saved account must never influence this read.
                     visual = _font_character(mask[y:y+h, x:x+w])
-                    if visual in ('0', 'Q'):
+                    pair = ('0', 'Q') if letter in '0Q' else ('J', 'U')
+                    if visual in pair:
                         letters[i] = visual
             return tag('#'+''.join(letters))
         characters=[]
@@ -233,6 +235,14 @@ class SwitchNotReady(ValueError):
     """The selected village has not reached a verifiable screen."""
 
 
+class TagConflict(SwitchNotReady):
+    """Profile was stable but Settings could not corroborate it."""
+
+    def __init__(self, profile_tag):
+        super().__init__('Could not verify the same player tag on Profile and Settings')
+        self.profile_tag = profile_tag
+
+
 def saved_switch(nav, store, *, resume=False):
     state = store.load()
     pending = state.get('pending') or {}
@@ -328,6 +338,39 @@ class AccountNavigator:
                         or read(config.data_dir/'reinforcements/state.json', {}).get('status')
                         in ('send_pending', 'send_unconfirmed')):
                     return False
+        return True
+
+    def recover_tag_conflict(self, conflict, intent):
+        """Relaunch at most once per saved handoff, only from idle Settings."""
+        from coc_bot.vision.screens import ScreenType
+        if getattr(self, '_identity_relaunched', False) or not getattr(self, 'switch_profiles', None):
+            return False
+        store, ids = self.switch_profiles
+        if intent.get('kind') != 'switch' or ids != (intent.get('previous'), intent.get('target')):
+            return False
+        accounts = [store.account(i) for i in ids]
+        if not all(accounts) or conflict.profile_tag not in {a['tag'] for a in accounts}:
+            return False
+        classifier = self.session.navigator.classifier
+        for _ in range(2):
+            frame = self.frame()
+            if (classifier.classify(frame) != ScreenType.SETTINGS
+                    or not find(frame, 'menu_close', (.84,.02,.91,.14))
+                    or not find(frame, 'id_heading', (.16,.13,.36,.24))
+                    or not find(frame, 'id_switch', (.62,.13,.70,.25))
+                    or find(frame, 'switch_heading', (.71,.30,1,.48))):
+                return False
+        if not self.switch_restart_safe():
+            raise ValueError('Account switch recovery is blocked by an unfinished action')
+        current = store.load()
+        if current['pending'] != intent or current['active'] != intent['previous']:
+            raise ValueError('Saved switch changed during recovery')
+        self.check()
+        self._identity_relaunched = True
+        logger.warning('Profile and Settings disagree during saved switch. Relaunching Clash once to verify again')
+        self.session.app.force_stop()
+        self.check()
+        self.session.app.launch()
         return True
 
     def waiting_for_switch(self, frame):
@@ -550,7 +593,7 @@ class AccountNavigator:
             raise ValueError('Link this village to Supercell ID in the game before adding it')
         second = read_tag(frame, (844/1853, 201/1048, 1170/1853, 235/1048), self.stop, cyan=True)
         if first != second or read_tag(self.frame(),(844/1853,201/1048,1170/1853,235/1048),self.stop,cyan=True)!=first:
-            raise ValueError('Could not verify the same player tag on Profile and Settings. Return to the home village and try again.')
+            raise TagConflict(first)
         # Outlined white names can disappear against Settings' blue banner in
         # ordinary grayscale OCR. Do not discard a readable Profile name when
         # that independent Settings name is blank; neither name proves identity.

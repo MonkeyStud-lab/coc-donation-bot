@@ -562,7 +562,7 @@ class AccountFleet:
         return receipt
 
     def _finish_switch(self, session, lease, *, resume):
-        from coc_bot.accounts.navigation import AccountNavigator, SwitchNotReady, saved_switch
+        from coc_bot.accounts.navigation import AccountNavigator, SwitchNotReady, TagConflict, saved_switch
         from coc_bot.accounts.handoff import VerifiedHandoff
         from coc_bot.stop import interrupted_sleep
         intent = self.store.load()['pending']
@@ -579,15 +579,25 @@ class AccountFleet:
                 identity = saved_switch(nav, self.store, resume=resume)
             except SwitchNotReady as exc:
                 self.activity = 'Waiting to verify switch to '+target['nickname']
+                if self.cancel.is_set() or self.finish_action:
+                    break
+                # Reconcile the loaded village first. A chooser tap may already
+                # have succeeded even if the subsequent tag read was wrong.
+                resume = True
+                if isinstance(exc, TagConflict) and nav.recover_tag_conflict(exc, intent):
+                    continue
                 logger.warning('{}: {}. Rechecking the loaded village in {}s', self.activity, exc, delay)
                 if interrupted_sleep(delay, lambda: self.cancel.is_set() or self.finish_action):
                     break
-                resume = True
                 delay = min(60, delay*2)
                 continue
-            if self.cancel.is_set():
+            if self.cancel.is_set() or self.finish_action:
                 break
-            self.store.complete(identity['tag'], hall=identity.get('hall'))
+            with self.store.lock:
+                state = self.store.load()
+                if state['pending'] != intent or state['active'] != intent['previous']:
+                    raise ValueError('Saved switch changed during recovery')
+                self.store.complete(identity['tag'], hall=identity.get('hall'))
             return VerifiedHandoff(identity['tag'], self.store.profile(target)/'data', session.config.adb_device, lease)
         return None
 

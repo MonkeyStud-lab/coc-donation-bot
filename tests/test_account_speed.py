@@ -113,6 +113,38 @@ class AccountSpeedTests(unittest.TestCase):
             with self.assertRaises(ValueError):n.button('menu_close',frame=object())
         n.input.tap.assert_not_called()
 
+    def test_tag_relaunch_refuses_unsafe_or_changed_switches(self):
+        from coc_bot.accounts.navigation import TagConflict
+        from coc_bot.vision.screens import ScreenType
+        intent = {'kind': 'switch', 'previous': 'a', 'target': 'b'}
+        for case in ('battle', 'covered', 'chooser', 'unknown', 'pending', 'changed', 'stop'):
+            with self.subTest(case=case):
+                nav = self.nav()
+                nav.session.app = Mock()
+                nav.session.navigator = Mock()
+                store = Mock()
+                store.account.side_effect = {'a': {'tag': '#PYLQG'}, 'b': {'tag': '#YQGRJPC2L'}}.get
+                store.load.return_value = {'active': 'a', 'pending': None if case == 'changed' else intent}
+                nav.switch_profiles = (store, ('a', 'b'))
+                nav.switch_restart_safe = Mock(return_value=case != 'pending')
+                classifier = nav.session.navigator.classifier
+                classifier.classify.side_effect = [ScreenType.SETTINGS,
+                    ScreenType.BATTLE if case == 'battle' else ScreenType.SETTINGS]
+                def find(frame, key, bounds):
+                    if key == 'switch_heading':
+                        return case == 'chooser'
+                    return not (case == 'covered' and key == 'id_switch')
+                nav.stop = lambda: case == 'stop'
+                conflict = TagConflict('#P9C02GJ89' if case == 'unknown' else '#YQGRJPC2L')
+                with patch('coc_bot.accounts.navigation.find', side_effect=find):
+                    if case in ('pending', 'changed', 'stop'):
+                        with self.assertRaisesRegex(ValueError, 'unfinished|changed|stopped'):
+                            nav.recover_tag_conflict(conflict, intent)
+                    else:
+                        self.assertFalse(nav.recover_tag_conflict(conflict, intent))
+                nav.session.app.force_stop.assert_not_called()
+                nav.session.app.launch.assert_not_called()
+
 
 class HandoffTests(unittest.TestCase):
     def setUp(self):

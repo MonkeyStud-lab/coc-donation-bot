@@ -366,6 +366,81 @@ class RotationTests(unittest.TestCase):
         switch.assert_not_called()
         self.assertEqual(self.store.load()['pending']['target'],self.other['id'])
 
+    def test_tag_disagreement_relaunches_once_and_requires_fresh_destination_proof(self):
+        from coc_bot.accounts.navigation import AccountNavigator, SwitchNotReady
+        from coc_bot.vision.screens import ScreenType
+        self.configure()
+        state = self.store.load()
+        state['accounts'][1]['game_name'] = 'Example'
+        write(self.store.path, state)
+        self.store.begin('switch', self.other['id'])
+        session = Mock(config=SimpleNamespace(adb_device='test'))
+        session.navigator.classifier.classify.return_value = ScreenType.SETTINGS
+        nav = AccountNavigator(session)
+        nav.switch = Mock(side_effect=SwitchNotReady('A different account loaded'))
+        nav.menu = Mock()
+        nav.button = Mock()
+        nav.switch_restart_safe = Mock(return_value=True)
+        expected = self.other['tag']
+        wrong = self.main['tag']
+        # Selected card led to a different Settings read. The second attempt
+        # confirms Profile twice but fails Settings. Only post-launch reads agree.
+        readings = iter([wrong, wrong, expected, expected, wrong, expected, expected])
+        def read(*args, **kwargs):
+            self.assertIsNotNone(self.store.load()['pending'])
+            self.assertEqual(self.store.account()['id'], self.main['id'])
+            if tags.call_count > 5:
+                session.app.launch.assert_called_once()
+            return next(readings)
+        def anchor(frame, name, bounds):
+            return None if name == 'switch_heading' else (1, 1)
+        with patch('coc_bot.accounts.navigation.AccountNavigator', return_value=nav), \
+             patch('coc_bot.accounts.navigation.find', side_effect=anchor), \
+             patch('coc_bot.accounts.navigation.read_tag', side_effect=read) as tags, \
+             patch('coc_bot.accounts.navigation.read_name', return_value='Example'), \
+             patch('coc_bot.accounts.navigation.crop'), \
+             patch('coc_bot.stop.interrupted_sleep', side_effect=AssertionError('unexpected retry')):
+            proof = AccountFleet(self.store, RunOptions())._finish_switch(session, object(), resume=False)
+        self.assertEqual(proof.tag, expected)
+        self.assertEqual(tags.call_count, 7)
+        self.assertIsNone(self.store.load()['pending'])
+        self.assertEqual(self.store.account()['id'], self.other['id'])
+        nav.switch.assert_called_once()
+        session.app.force_stop.assert_called_once()
+        session.app.launch.assert_called_once()
+
+    def test_repeated_tag_conflicts_wait_without_restarting_again_or_committing(self):
+        from coc_bot.accounts.navigation import TagConflict
+        from coc_bot.vision.screens import ScreenType
+        self.configure()
+        self.store.begin('switch', self.other['id'])
+        original = self.store.load()
+        session = Mock(config=SimpleNamespace(adb_device='test'))
+        session.navigator.classifier.classify.return_value = ScreenType.SETTINGS
+        conflict = TagConflict(self.other['tag'])
+        with patch('coc_bot.accounts.navigation.AccountNavigator.switch_restart_safe', return_value=True), \
+             patch('coc_bot.accounts.navigation.saved_switch', side_effect=conflict) as switch, \
+             patch('coc_bot.accounts.navigation.find', side_effect=lambda f,k,b: k != 'switch_heading'), \
+             patch('coc_bot.stop.interrupted_sleep', side_effect=[False, True]) as wait:
+            proof = AccountFleet(self.store, RunOptions())._finish_switch(session, object(), resume=True)
+        self.assertIsNone(proof)
+        self.assertEqual(self.store.load(), original)
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [10, 20])
+        self.assertTrue(all(c.kwargs['resume'] for c in switch.call_args_list))
+        session.app.force_stop.assert_called_once()
+        session.app.launch.assert_called_once()
+
+    def test_switch_change_during_identity_read_cannot_commit_stale_proof(self):
+        self.configure()
+        self.store.begin('switch', self.other['id'])
+        def clear_intent(*args, **kwargs):
+            write(self.store.path, self.store.load() | {'pending': None})
+            return {'tag': self.other['tag']}
+        with patch('coc_bot.accounts.navigation.saved_switch', side_effect=clear_intent):
+            with self.assertRaisesRegex(ValueError, 'changed during recovery'):
+                AccountFleet(self.store, RunOptions())._finish_switch(Mock(), object(), resume=False)
+        self.assertEqual(self.store.account()['id'], self.main['id'])
+
     def test_suspended_visit_preserves_cursor_and_returns_donor_time(self):
         self.configure()
         self.rotation.complete(self.other['id'],1000,120,suspended=True)

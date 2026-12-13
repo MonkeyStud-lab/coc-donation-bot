@@ -380,6 +380,22 @@ class AccountsTests(TestCase):
                                                 return_value=Mock(stdout=line)):
                 self.assertEqual(read_tag(frame, (0,0,1,1), cyan=True), '#QVCPPP08R')
 
+    def test_settings_disambiguates_j_and_u_in_both_directions(self):
+        from coc_bot.accounts.navigation import read_tag
+        # Synthetic line with a native Settings J at the end and a genuine U.
+        frame = cv2.imread(str(Path(__file__).parent/'fixtures/accounts/tag-ju-cyan.png'))
+        for line in ('#U8GL8RLYU', '#J8GL8RLYJ', '#J8GL8RLYU', '#U8GL8RLYJ'):
+            with self.subTest(line=line), patch('coc_bot.runtime.processes.run_process',
+                                                return_value=Mock(stdout=line)):
+                self.assertEqual(read_tag(frame, (0,0,1,1), cyan=True), '#U8GL8RLYJ')
+
+    def test_visual_correction_cannot_substitute_an_unrelated_letter(self):
+        from coc_bot.accounts.navigation import read_tag
+        frame = cv2.imread(str(Path(__file__).parent/'fixtures/accounts/tag-ju-cyan.png'))
+        with patch('coc_bot.runtime.processes.run_process', return_value=Mock(stdout='#U8GL8RLYU')), \
+             patch('coc_bot.accounts.navigation._font_character', side_effect=['Q', None]):
+            self.assertEqual(read_tag(frame, (0,0,1,1), cyan=True), '#U8GL8RLYU')
+
     def test_additional_glyph_shapes_survive_deleted_digits_and_unknown_single_glyph_ocr(self):
         from coc_bot.accounts.navigation import read_tag
         from types import SimpleNamespace

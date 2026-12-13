@@ -210,26 +210,28 @@ class BuilderReader(UpgradeReader):
                     runner.tap((round(frame.shape[1]*.87),round(frame.shape[0]*y)))
         return result
 
-    def detail_close(self, frame):
+    def _detail(self, frame):
+        # These unnamed dialogs provide a close point but no Home timer title.
+        # Only the separate Builder menu checks can prove the purchase.
         # The running research modal has a wider title and its X sits farther
         # left than the confirmation panel. Require both native landmarks.
         if self.find(frame, 'research_units_native_title', (.38, .03, .64, .11), threshold=.97):
             point = self.find(frame, 'research_units_native_close', (.79, .02, .87, .12), threshold=.97)
             if point:
-                return point
+                return point, ''
         title = compact(self.label(frame, (.30, .035, .72, .09)))
         # The native outlined 5 can read as S. This correction locates only
         # the non-spending close control; independent payment checks remain.
         if title in ('upgradetolevels','upgrradetolevels') and self.find(frame,'upgrade_benefits',(.48,.12,.81,.18),threshold=.97):
             title = 'upgradetolevel'
         if title not in ('upgradetolevel','upgradeunits'):
-            return None
+            return None, ''
         hsv = cv2.cvtColor(crop(frame, (.816, .025, .866, .11)), cv2.COLOR_BGR2HSV)
         red = cv2.bitwise_or(cv2.inRange(hsv, (0, 110, 120), (10, 255, 255)),
                             cv2.inRange(hsv, (170, 110, 120), (180, 255, 255)))
         if red.mean()/255 < .25:
-            return None
-        return round(frame.shape[1]*.839), round(frame.shape[0]*.064)
+            return None, ''
+        return (round(frame.shape[1]*.839), round(frame.shape[0]*.064)), ''
 
     def confirmation(self, frame, candidate):
         if self.detail_close(frame) is None:
@@ -300,7 +302,7 @@ class BuilderReader(UpgradeReader):
         return {'point':(round(frame.shape[1]*.751),round(frame.shape[0]*.87)),
                 'name':candidate.name,'cost':price,'currency':candidate.currency}
 
-    def running_detail(self, frame, candidate):
+    def running_detail(self, frame, candidate, *, target_level=None):
         # Closing a recognized research detail is safe even if its transition
         # has not finished. Only the menu timer and occupied lab confirm success.
         if compact(candidate.name) in ('sneakyarcher','ragedbarbarian'):
@@ -312,7 +314,7 @@ class BuilderReader(UpgradeReader):
             unit=compact(self.label(frame,(.335,.18,.60,.23)))
             return bool(self.detail_close(frame) and heading=='upgradeunits'
                         and unit.startswith(compact(candidate.name)+'level'))
-        return super().running_detail(frame,candidate)
+        return super().running_detail(frame, candidate, target_level=target_level)
 
     def white_text(self, image):
         from coc_bot.upgrades.vision import text
@@ -322,7 +324,8 @@ class BuilderReader(UpgradeReader):
     def candidates(self, frame):
         from coc_bot.upgrades.vision import Candidate
         from coc_bot.progression.reader import ProgressionReader
-        if self.menu_kind(frame) not in ('buildings','research'):
+        kind = self.menu_kind(frame)
+        if kind not in ('buildings','research'):
             return [], False
         # Early villages often put the lab/storage under Other upgrades and
         # have no Suggested research section at all. Read existing white-name
@@ -331,9 +334,8 @@ class BuilderReader(UpgradeReader):
         parser.row_min_value=110;parser.row_close_pixels=3;parser.row_background_fraction=.40
         # Reuse the shared native row geometry, but retain Builder resource
         # identity: the otherwise identical Home menu must never qualify.
-        parser.menu_kind=self.menu_kind
         h,w=frame.shape[:2];result=[]
-        for row in parser.rows(frame):
+        for row in parser.rows(frame, verified_kind=kind):
             x,y,bw,bh=row['box']
             title=frame[y+3:min(y+bh,y+round(h*.035)),round(w*.775):round(w*.925)]
             green=cv2.inRange(cv2.cvtColor(title,cv2.COLOR_BGR2HSV),(35,80,170),(90,255,255))
@@ -343,7 +345,7 @@ class BuilderReader(UpgradeReader):
         # Prioritize the lab, then army unlocks and storage. This ordering never
         # makes a locked/new row eligible or claims the entire hall is maxed.
         order={'starlaboratory':0,'builderbarracks':1,'goldstorage':2,'elixirstorage':2}
-        if self.menu_kind(frame)=='buildings':
+        if kind=='buildings':
             result.sort(key=lambda c:order.get(compact(c.name),3))
         return result, False
 

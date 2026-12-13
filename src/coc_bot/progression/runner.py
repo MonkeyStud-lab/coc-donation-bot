@@ -61,7 +61,11 @@ class ProgressionRunner(UpgradeRunner):
 
     def scan(self, frame, kind='buildings'):
         frame = self.clear_filters(frame)
-        if frame is None: raise ValueError('Stopped')
+        if frame is None or self.stopped(): raise ValueError('Stopped')
+        # Check the tab at acquisition. Each swipe below verifies its new
+        # screenshot before it becomes the next page, including the last one.
+        if self.reader.menu_kind(frame) != kind:
+            raise ValueError('Building list changed during inventory')
         inventory = {'rows':[], 'complete':False, 'unfiltered':True, 'unknown':False,
                      'busy':None, 'balances':self.reader.balances(frame), 'hall':None,'hall_verified':False}
         availability = self.reader.availability(frame, kind)
@@ -74,11 +78,9 @@ class ProgressionRunner(UpgradeRunner):
         end_confirmed=False
         for page in range(20):
             if self.stopped(): raise ValueError('Stopped')
-            if self.reader.menu_kind(frame) != kind:
-                raise ValueError('Building list changed during inventory')
             # Fixed names retain at most twenty current pages per tab.
             cv2.imwrite(str(evidence/(kind+'-'+str(page)+'.png')),frame)
-            for row in self.reader.rows(frame):
+            for row in self.reader.rows(frame, verified_kind=kind):
                 if (compact(row['name'])==getattr(self,'hall_identity','townhall')
                     and type(row.get('target_level')) is int and 3<=row['target_level']<=19):
                     second=self.capture.screenshot()

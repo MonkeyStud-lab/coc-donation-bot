@@ -50,15 +50,15 @@ class BuilderProgressionReader(BuilderReader,ProgressionReader):
             value=read_digits(crop(frame,box),extra_templates=counter_digit_variants()|red_digit_variants())
             if value and re.fullmatch(r'\d{1,9}',value):result[resource]=int(value)
         return result
-    def rows(self,frame):
-        rows=ProgressionReader.rows(self,frame)
+    def _read_rows(self, frame, kind):
+        rows = super()._read_rows(frame, kind)
         h,w=frame.shape[:2]
         for row in rows:
             if not row['name'] and self.single_new_wall(frame,row):
                 row.update(name='Wall',quantity=1)
             row['name']={'archertowerr':'Archer Tower','lavalaunncher':'Lava Launcher'}.get(compact(row['name']),row['name'])
             name=compact(row['name']);x,y,bw,bh=row['box']
-            if name=='builderhall' or self.menu_kind(frame)=='research':
+            if name=='builderhall' or kind=='research':
                 row['target_level']=self.target_level(frame,row)
             if row['cost'] is None:
                 detail=compact(text(frame[y+round(h*.035):min(y+bh,y+round(h*.065)),

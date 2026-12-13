@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from coc_bot.accounts.navigation import read_tag
-from coc_bot.upgrades.vision import Candidate, UpgradeReader, crop, text
+from coc_bot.upgrades.vision import Candidate, UpgradeReader, detail_title, detail_title_line, text
 
 
 HEADINGS = {
@@ -24,6 +24,7 @@ HEADINGS = {
     "upgrades/haste-running-controls.png": "Upgrading Haste Spell to Level 3",
     "upgrades/poison-running-controls.png": "Upgrading Poison Spell to Level 5",
     "upgrades/archer-running-controls.png": "Upgrading Archer to Level 2",
+    "upgrades/electro-dragon-running-controls.png": "Upgrading Electro Dragon to Level 3",
     "requests/research-running.png": "Upgrading Healing Spell to Level 5",
     "progression/barracks-confirmation.png": "Upgrade Barracks to Level 2?",
 }
@@ -66,9 +67,10 @@ def fixture(root, name):
 def main(root):
     scores = Counter()
     for path, expected in HEADINGS.items():
-        line = crop(fixture(root, path), (.26, .035, .73, .095))
+        frame = fixture(root, path)
+        line = detail_title_line(frame)
         print(path)
-        for method, actual in filters(line):
+        for method, actual in [*filters(line), ("production", detail_title(frame))]:
             scores[method] += normalized(actual) == normalized(expected)
             print(f"  {method}: {actual!r}")
     print("Headings (case, spacing and punctuation ignored; every letter and digit required):",
@@ -83,7 +85,7 @@ def main(root):
     # Replay the actual decision separately from scoring OCR strings. A level
     # spelling error is a transcript error even when the bot can verify a timer.
     reader = UpgradeReader()
-    subjects = ("Poison Spell", "Haste Spell", "Healing Spell", "Archer")
+    subjects = ("Poison Spell", "Haste Spell", "Healing Spell", "Archer", "Electro Dragon", "Dragon")
     matches = Counter()
     for file, expected in HEADINGS.items():
         frame = fixture(root, file)

@@ -140,7 +140,9 @@ class BuilderVisionTests(unittest.TestCase):
     def test_full_row_parser_preserves_the_existing_night_witch_recommendation(self):
         reader=BuilderReader()
         frame=cv2.imread(str(Path(__file__).parent/'fixtures/builder_base/progression-research.png'))
-        rows,_=reader.candidates(frame)
+        with patch.object(reader, 'menu_kind', wraps=reader.menu_kind) as menu:
+            rows,_=reader.candidates(frame)
+            menu.assert_called_once_with(frame)
         from coc_bot.upgrades.vision import compact
         self.assertTrue(any(compact(c.name)=='nightwitch' and c.cost==2500000 and c.currency=='elixir' for c in rows))
 
@@ -159,6 +161,7 @@ class BuilderVisionTests(unittest.TestCase):
         running=cv2.imread(str(root/'progression-research-after.png'))
         self.assertIsNotNone(reader.detail_close(running))
         self.assertTrue(reader.running_detail(running,c))
+        self.assertIsNone(reader.purchase_response(running, 'research', c, MagicMock()))
         self.assertIsNone(reader.confirmation(running,c))
 
 

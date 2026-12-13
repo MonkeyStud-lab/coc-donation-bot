@@ -46,6 +46,9 @@ class UpgradeScrollTests(TestCase):
             runner=self.runner(folder,[before.copy(),before.copy()])
             result=runner.scan(before)
             self.assertTrue(result['complete'])
+            self.assertEqual(runner.reader.menu_kind.call_count, 3)
+            self.assertEqual([c.kwargs for c in runner.reader.rows.call_args_list],
+                             [{'verified_kind': 'buildings'}] * 2)
             self.assertEqual([c.kwargs['duration_ms'] for c in runner.input.swipe.call_args_list],[350,180])
             runner.input.tap.assert_not_called()
 

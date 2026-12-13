@@ -420,14 +420,17 @@ class UpgradeRunner:
             self.input.tap(*confirmation['point'],jitter=0)
             if self.wait(1.0): return {'status':'needs_review','pending':pending}
             frame=self.capture.screenshot()
-            response = self.reader.purchase_response(frame, kind, candidate, self.nav.classifier)
+            target_level = pending.get('target_level')
+            response = self.reader.purchase_response(frame, kind, candidate, self.nav.classifier,
+                                                     target_level=target_level)
             saw_response = response is not None
             saw_shortfall = response is not None and response[0] == 'shortfall'
             for _ in range(3):
                 if self.wait(.7):
                     return {'status':'needs_review','pending':pending}
                 frame = self.capture.screenshot()
-                current = self.reader.purchase_response(frame, kind, candidate, self.nav.classifier)
+                current = self.reader.purchase_response(frame, kind, candidate, self.nav.classifier,
+                                                        target_level=target_level)
                 if current is not None:
                     saw_response = True
                     saw_shortfall |= current[0] == 'shortfall'
@@ -454,15 +457,16 @@ class UpgradeRunner:
                     return report|{'status':'blocked','message':'Game declined the upgrade: insufficient resources'}
                 return report|{'status':'started','message':f'{candidate.name} purchase accepted ({outcome})',
                                'availability':self.reader.availability(frame,kind) if outcome=='menu' else None}
-            if (self.reader.running_detail(frame,candidate) or
+            if (self.reader.running_detail(frame, candidate, target_level=target_level) or
                     kind=='pets' and self.reader.detail_close(frame) is not None):
                 # Starting research leaves a details dialog open. Only close its
                 # verified X; Finish Now buttons must never receive another tap.
                 # Pet animation can keep the original Upgrade heading visible
                 # briefly after payment. Closing its verified X is safe; only
                 # the menu's active timer and busy slot can confirm success.
-                if self.stopped(): return {'status':'needs_review','pending':pending}
-                self.input.tap(*self.reader.detail_close(frame),jitter=0)
+                point = self.reader.detail_close(frame)
+                if not point or self.stopped(): return {'status':'needs_review','pending':pending}
+                self.input.tap(*point, jitter=0)
                 if self.wait(): return {'status':'needs_review','pending':pending}
                 frame=self.capture.screenshot()
             if self.home_research and kind == 'research' and self.reader.menu_kind(frame) != kind:
@@ -475,7 +479,7 @@ class UpgradeRunner:
                     frame = self.capture.screenshot()
                     if self.reader.menu_kind(frame) == kind:
                         break
-                    if self.reader.running_detail(frame, candidate):
+                    if self.reader.running_detail(frame, candidate, target_level=target_level):
                         point = self.reader.detail_close(frame)
                         if point and not self.stopped():
                             self.input.tap(*point, jitter=0)

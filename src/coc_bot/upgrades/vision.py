@@ -24,8 +24,9 @@ def compact(text):
 
 
 def detail_heading(value):
-    # The outlined "Upgrading" on the live Haste Spell dialog doubles its r in OCR.
-    return re.sub(r'^up+gr+ad', 'upgrad', compact(value))
+    # The outlined verb can repeat a stroke in the P, G or R. Limit this
+    # correction to the opening word, never names, levels or prices.
+    return re.sub(r'^up+g+r+ad', 'upgrad', compact(value))
 
 
 PET_NAMES = {compact(name): name for name in (
@@ -49,14 +50,13 @@ def upgrade_heading(value, candidate):
     if compact(candidate.name)=='lassi':
         value=_pet_ocr(value)
     if compact(candidate.name) in ('barracks','darkbarracks'):
-        # The inspected outlined heading can duplicate one R. Correct only the
-        # full known building word; never alter levels, prices or other names.
-        value=re.sub(r'(?i)\bbar{3}acks\b','Barracks',value)
+        # Each of the two outlined Rs can be doubled in the same screenshot.
+        value=re.sub(r'(?i)\bbar{3,4}acks\b','Barracks',value)
     if compact(candidate.name)=='clancastle':
         # The inspected outlined title joins the t/l as "til" in OCR.
         # Correct only this complete known building name, never any price.
         value=re.sub(r'(?i)\bclan\s+castile\b','Clan Castle',value)
-    return re.sub(r'^up+(?=grad)','up',compact(value))
+    return detail_heading(value)
 
 
 def crop(frame, box):
@@ -85,6 +85,75 @@ def text(image, *, digits=False, fraction=False, stop=None):
             command += ["-c", "tessedit_char_whitelist=0123456789" + ("/" if fraction else "")]
         result = run_process(command, text=True, timeout=4, stop_check=stop)
         return (result.stdout or "").strip() if result.returncode == 0 else ""
+
+
+def detail_title_line(frame):
+    """Scan the full Home upgrade title bar, excluding the adjacent red X."""
+    bar = crop(frame, (.097, .035, .862, .095))
+    # Match the 1853 x 1048 reference glyphs without rescaling the whole village.
+    if bar.size and bar.shape[:2] != (63, 1417):
+        method = cv2.INTER_AREA if bar.shape[1] > 1417 else cv2.INTER_CUBIC
+        bar = cv2.resize(bar, (1417, 63), interpolation=method)
+    return bar
+
+
+def _level_suffix(line):
+    """Separate the gold 'Level' label, one or two digits and optional '?'."""
+    from coc_bot.upgrades.digits import read_digits
+    gold = cv2.inRange(cv2.cvtColor(line, cv2.COLOR_BGR2HSV), (10,80,165), (45,255,255))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(gold)
+    letters = sorted((x, w, h) for x, _, w, h, _ in stats[1:] if h > line.shape[0]*.30)
+    if not 6 <= len(letters) <= 8:
+        return None
+    # The first five glyphs spell Level. Never omit a thin leading 1.
+    x, width, height = letters[4]
+    digits = letters[5:]
+    if digits[0][0] - (x+width) < height*.25:
+        return None
+    question = digits[-1][2] < height*.80
+    if question:
+        # A question mark has a separate dot. Never trim a short digit.
+        left, span, _ = digits[-1]
+        if not any(left <= x0 < left+span and y0 > line.shape[0]*.6 and h0 < height*.4
+                   for x0, y0, _, h0, _ in stats[1:]):
+            return None
+        digits = digits[:-1]
+    if not 1 <= len(digits) <= 2:
+        return None
+    start, end = digits[0][0], digits[-1][0] + digits[-1][1]
+    level = read_digits(cv2.cvtColor(gold[:, start:end], cv2.COLOR_GRAY2BGR))
+    if not level or len(level) != len(digits) or level.startswith('0'):
+        return None
+    return x + width + round(height*.18), level + ('?' if question else '')
+
+
+def detail_title(frame, stop=None, *, filtered=False):
+    """Read the entire heading. Keep level digits out of word recognition."""
+    def read_words(image):
+        if filtered:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+            ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
+            image = cv2.copyMakeBorder(ink, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+        return text(image, stop=stop)
+
+    bar = detail_title_line(frame)
+    if not bar.size:
+        return ''
+    # Trim blank margins only after finding all white and gold lettering.
+    # A fixed center crop loses both ends of names such as Electro Dragon.
+    bright = cv2.inRange(cv2.cvtColor(bar, cv2.COLOR_BGR2GRAY), 165, 255)
+    x, _, width, _ = cv2.boundingRect(bright)
+    if not width:
+        return ''
+    pad = round(bar.shape[0] * .75)
+    line = bar[:, max(0, x-pad):x+width+pad]
+    suffix = _level_suffix(line)
+    if suffix:
+        end, level = suffix
+        words = read_words(line[:, :end])
+        if re.search(r'\blevel$', words, re.I):
+            return f'{words} {level}'
+    return read_words(line)
 
 
 def amount(image, stop=None):
@@ -189,39 +258,48 @@ class UpgradeReader:
             return "buildings"
         return None
 
-    def detail_close(self, frame):
+    def _detail(self, frame):
+        """Return the verified close point and title from this one frame."""
         close=crop(frame,(.865,.04,.907,.113))
         hsv=cv2.cvtColor(close,cv2.COLOR_BGR2HSV)
         red=cv2.bitwise_or(cv2.inRange(hsv,(0,100,100),(10,255,255)),
                            cv2.inRange(hsv,(170,100,100),(180,255,255)))
         white=cv2.inRange(hsv,(0,0,200),(180,65,255))
         if red.mean()/255 < .20 or white.mean()/255 < .08:
-            return None
-        label=detail_heading(self.label(frame,(.26,.035,.73,.095)))
+            return None, ''
+        title = detail_title(frame, self.stop)
+        label = detail_heading(title)
         if not label.startswith(('upgrade','upgrading')) or 'toleve' not in label:
-            return None
+            return None, ''
         h,w=frame.shape[:2]
-        return round(w*.886),round(h*.075)
+        return (round(w*.886), round(h*.075)), title
 
-    def running_detail(self, frame, candidate):
-        title_box = (.26,.035,.73,.095)
-        heading = detail_heading(self.label(frame, title_box))
-        if not heading.startswith('upgrading') or 'toleve' not in heading:
+    def detail_close(self, frame):
+        return self._detail(frame)[0]
+
+    def running_detail(self, frame, candidate, *, target_level=None):
+        close, title = self._detail(frame)
+        return close is not None and self._named_timer(frame, title, candidate, target_level)
+
+    def _named_timer(self, frame, title, candidate, target_level=None):
+        heading = upgrade_heading(title, candidate)
+        if not heading.startswith('upgrading'):
             return False
-        if compact(self.label(frame,(.79,.82,.895,.865))) != 'timeleft' or self.detail_close(frame) is None:
+        if compact(self.label(frame,(.79,.82,.895,.865))) != 'timeleft':
             return False
-        if upgrade_heading(heading,candidate).startswith('upgrading'+compact(candidate.name)+'toleve'):
+        level = re.search(r'\blevel\s+([1-9][0-9]?)$', title, re.I)
+        if level and target_level is not None and int(level[1]) != target_level:
+            return False
+        if level and heading == 'upgrading' + compact(candidate.name) + 'tolevel':
             return True
         # The outline can double a letter in the name even on a clear timer dialog.
         # Only accept a complete filtered title, including the exact name and level.
-        gray = cv2.cvtColor(crop(frame, title_box), cv2.COLOR_BGR2GRAY)
-        ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
-        line = cv2.copyMakeBorder(ink, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
-        reading = text(line, stop=self.stop)
-        match = re.fullmatch(r'upgrading\s+(.+?)\s+to\s+level\s+[1-9][0-9]?', reading, re.I)
-        return match is not None and match[1].casefold() == candidate.name.casefold()
+        reading = detail_title(frame, self.stop, filtered=True)
+        match = re.fullmatch(r'upgrading\s+(.+?)\s+to\s+level\s+([1-9][0-9]?)', reading, re.I)
+        return (match is not None and match[1].casefold() == candidate.name.casefold()
+                and (target_level is None or int(match[2]) == target_level))
 
-    def purchase_response(self, frame, kind, candidate, classifier):
+    def purchase_response(self, frame, kind, candidate, classifier, *, target_level=None):
         """Observe the game's response before closing anything or leaving the village."""
         from coc_bot.attack.search_gold import resource_shortfall_close
         from coc_bot.vision.battle_menu import home_build_control_visible
@@ -229,11 +307,11 @@ class UpgradeReader:
         close = resource_shortfall_close(frame, self.stop)
         if close:
             return 'shortfall', close
-        close = self.detail_close(frame)
+        close, title = self._detail(frame)
         if close:
             # Some Builder Base readers recognize the original, unpaid dialog
             # as safe to close. Only an explicit named timer proves "running".
-            return ('running', close) if UpgradeReader.running_detail(self, frame, candidate) else None
+            return ('running', close) if self._named_timer(frame, title, candidate, target_level) else None
         if classifier.looks_like_blocking_popup(frame):
             return None
         if self.menu_kind(frame) == kind:
@@ -378,7 +456,7 @@ class UpgradeReader:
         return candidates, bottom < round(h*.89)
 
     def confirmation(self, frame, candidate):
-        heading=self.label(frame,(.26,.035,.73,.095))
+        heading = detail_title(frame, self.stop)
         normalized=upgrade_heading(heading,candidate)
         if not normalized.startswith('upgrade'+compact(candidate.name)+'toleve'):
             return None

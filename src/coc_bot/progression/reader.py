@@ -11,6 +11,14 @@ def row_key(row):
     return (compact(row['name']), row.get('new'), row.get('level'), row.get('cost'), row.get('currency'))
 
 
+def _new_label(image, stop):
+    # Blank slots have a vertical gradient with at most one shade of horizontal
+    # variation. Any visible lettering still goes through the normal OCR check.
+    if not image.size or np.ptp(image, axis=1).max() <= 1:
+        return False
+    return compact(text(image, stop=stop)) == 'new'
+
+
 def wall_quantity(name, letters, *, extra_templates=None):
     """Read the suffix's actual glyphs; never translate an OCR '&' into 6."""
     stacked=re.fullmatch(r'(?i)\s*wall\s*[x×]\s*(\S{1,3})\s*',name)
@@ -203,9 +211,14 @@ class ProgressionReader(UpgradeReader):
             value['dark_elixir'] = None
         return value
 
-    def rows(self, frame):
-        if self.menu_kind(frame) not in ('buildings', 'research'):
+    def rows(self, frame, *, verified_kind=None):
+        """Reuse a tab check only when it was made on this exact frame."""
+        kind = self.menu_kind(frame) if verified_kind is None else verified_kind
+        if kind not in ('buildings', 'research'):
             raise ValueError('The Build list is not verified')
+        return self._read_rows(frame, kind)
+
+    def _read_rows(self, frame, kind):
         h, w = frame.shape[:2]
         top, bottom = round(h*.105), round(h*.89)
         strip = frame[top:bottom, round(w*.80):round(w*.97)]
@@ -232,7 +245,7 @@ class ProgressionReader(UpgradeReader):
             if quantity is not None and re.match(r'(?i)^\s*wall\s*[x×]',name):name='Wall'
             name = re.sub(r'(?i)\s+[x×]\s*\d+(?:\s+[\W\d_]+)?\s*$','',name).strip(' _=|.;—')
             name = {'clancastile':'Clan Castle','cannnon':'Cannon'}.get(compact(name),name)
-            detail = text(frame[a+round(h*.035):min(b, a+round(h*.060)), round(w*.775):round(w*.85)], stop=self.stop)
+            detail = frame[a+round(h*.035):min(b, a+round(h*.060)), round(w*.775):round(w*.85)]
             price_image = frame[a+round(h*.026):min(b,a+round(h*.065)), round(w*.85):round(w*.980)]
             price = resource_amount(price_image,self.stop)
             if price is None:
@@ -256,7 +269,7 @@ class ProgressionReader(UpgradeReader):
             # Thumbnail levels are too small to authorize progression. Read the
             # full confirmation title instead of treating artwork as a number.
             level = None
-            found.append({'name':name.strip(), 'cost':price, 'currency':resource, 'new':compact(detail)=='new',
+            found.append({'name':name.strip(), 'cost':price, 'currency':resource, 'new':_new_label(detail, self.stop),
                           'level':level, 'state':'upgrade', 'point':(round(w*.86), (a+b)//2), 'box':(round(w*.733),a,round(w*.267),b-a)})
             if compact(name)=='wall':found[-1]['quantity']=quantity
             if compact(name) in ('townhall','clancastle','wall'):

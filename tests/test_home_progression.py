@@ -699,6 +699,18 @@ class ProgressionPolicyTests(TestCase):
 
 @skipUnless(shutil.which('tesseract'),'Tesseract required for inspected UI fixtures')
 class ProgressionReaderTests(TestCase):
+    def test_blank_new_labels_skip_ocr_but_a_changed_patch_is_checked(self):
+        from coc_bot.progression.reader import _new_label
+        blank = np.full((26, 139, 3), 120, np.uint8)
+        blank += np.arange(26, dtype=np.uint8)[:, None, None]
+        blank[:, 10] += 1
+        with patch('coc_bot.progression.reader.text', return_value='New') as ocr:
+            self.assertFalse(_new_label(blank, None))
+            ocr.assert_not_called()
+            blank[5, 21, 2] += 2
+            self.assertTrue(_new_label(blank, None))
+            ocr.assert_called_once_with(blank, stop=None)
+
     def test_compact_multiplayer_drawer_requires_both_menu_labels(self):
         from coc_bot.progression.preparation import edit_army_button
         from coc_bot.vision.battle_menu import direct_match_button

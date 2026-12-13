@@ -186,7 +186,9 @@ class BuilderProgressionTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('tesseract'),'OCR executable is required')
     def test_locked_rows_prove_the_next_level_and_do_not_become_free_upgrades(self):
         frame=self.fixture('starter-research-complete.png');reader=BuilderProgressionReader()
-        rows=reader.rows(frame)
+        with patch.object(reader, 'menu_kind', wraps=reader.menu_kind) as menu:
+            rows=reader.rows(frame)
+            menu.assert_called_once_with(frame)
         self.assertEqual([(compact(v['name']),v['target_level'],v['state']) for v in rows],
                          [('ragedbarbarian',3,'future_locked'),('sneakyarcher',3,'future_locked')])
         self.assertTrue(all(v['cost'] is None and v['currency'] is None for v in rows))
@@ -211,7 +213,7 @@ class BuilderProgressionTests(unittest.TestCase):
         r.clear_filters=Mock(return_value=first)
         r.reader.menu_kind.return_value='buildings';r.reader.availability.return_value=(1,1)
         r.reader.balances.return_value={'gold':500,'elixir':500}
-        r.reader.rows.side_effect=lambda frame:[hall] if frame[0,0,0]==30 else [other]
+        r.reader.rows.side_effect=lambda frame, **kwargs:[hall] if frame[0,0,0]==30 else [other]
         r.capture.screenshot.side_effect=[first,bottom,bottom,bottom]
         result=r.scan(first)
         self.assertTrue(result['complete']);self.assertTrue(result['hall_verified'])

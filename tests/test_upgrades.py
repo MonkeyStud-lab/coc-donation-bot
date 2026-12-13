@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 from coc_bot.upgrades.policy import reason
-from coc_bot.upgrades.vision import Candidate, UpgradeReader, resource_amount, pet_name
+from coc_bot.upgrades.vision import Candidate, UpgradeReader, detail_title, resource_amount, pet_name
 from coc_bot.upgrades.runner import UpgradeRunner
 from coc_bot.upgrades.digits import read_digits,bank
 
@@ -69,12 +69,61 @@ class UpgradeImageTests(unittest.TestCase):
     """Only isolated game controls are stored, with no account or village data."""
     fixtures=Path(__file__).with_name('fixtures')/'upgrades'
 
+    def test_long_running_title_includes_the_first_letter_and_last_digit(self):
+        frame = cv2.imread(str(self.fixtures/'electro-dragon-running-controls.png'))
+        reader = UpgradeReader()
+        dragon = Candidate('Electro Dragon', 7_000_000, 'elixir', (0, 0))
+        self.assertEqual(detail_title(frame).casefold(), 'upgrading electro dragon to level 3')
+        with patch('coc_bot.upgrades.vision.detail_title', wraps=detail_title) as read:
+            self.assertEqual(reader.purchase_response(frame, 'research', dragon, MagicMock()),
+                             ('running', (1642, 79)))
+            self.assertEqual(read.call_count, 1)
+        self.assertFalse(reader.running_detail(frame, Candidate('Dragon', 1, 'elixir', (0, 0))))
+        self.assertIsNone(reader.purchase_response(frame, 'research', dragon, MagicMock(), target_level=4))
+        # Clip each end of the title separately, then hide the X or the timer.
+        for box in [(175, 34, 500, 104), (1360, 34, 1598, 104),
+                    (1600, 34, 1686, 119), (1462, 853, 1676, 965)]:
+            x0, y0, x1, y1 = box
+            covered = frame.copy()
+            covered[y0:y1, x0:x1] = 0
+            with self.subTest(box=box):
+                self.assertIsNone(reader.purchase_response(covered, 'research', dragon, MagicMock()))
+
+    def test_title_level_preserves_thin_digits_and_excludes_punctuation(self):
+        for file, suffix in [('discounted-elixir-storage-confirmation.png', '11?'),
+                             ('discounted-gold-mine-confirmation.png', '15?'),
+                             ('poison-running-controls.png', '5')]:
+            with self.subTest(file=file):
+                title = detail_title(cv2.imread(str(self.fixtures/file)))
+                self.assertTrue(title.casefold().endswith('to level ' + suffix), title)
+
+    def test_title_can_reach_either_edge_of_the_bar_without_reading_the_close_button(self):
+        frame = cv2.imread(str(self.fixtures/'electro-dragon-running-controls.png'))
+        reader = UpgradeReader()
+        dragon = Candidate('Electro Dragon', 7_000_000, 'elixir', (0, 0))
+        # Keep the actual timer and red X in place. The lettering starts
+        # within 25px of the left edge or ends within 25px of the right.
+        for dx in (-264, 188):
+            with self.subTest(dx=dx):
+                shifted = frame.copy()
+                shifted[37:100, 180:1597] = np.roll(frame[37:100, 180:1597], dx, axis=1)
+                self.assertTrue(reader.running_detail(shifted, dragon, target_level=3))
+        frame[37:100, 180:1597] = 0
+        with patch('coc_bot.upgrades.vision.text') as ocr:
+            self.assertEqual(detail_title(frame), '')
+            self.assertIsNone(reader.detail_close(frame))
+            ocr.assert_not_called()
+
     def test_poison_spell_payment_frame_requires_the_named_timer_and_close(self):
         frame = cv2.imread(str(self.fixtures/'poison-running-controls.png'))
         reader = UpgradeReader()
         poison = Candidate('Poison Spell',35000,'dark_elixir',(0,0))
         self.assertEqual(reader.purchase_response(frame,'research',poison,MagicMock()),
                          ('running',(1642,79)))
+        resized = cv2.resize(frame, (1600, 905), interpolation=cv2.INTER_AREA)
+        self.assertEqual(reader.purchase_response(resized, 'research', poison, MagicMock(), target_level=5),
+                         ('running', (1418, 68)))
+        self.assertIsNone(reader.purchase_response(resized, 'research', poison, MagicMock(), target_level=6))
         for name in ('Poison', 'Haste Spell', 'Poison Lizard'):
             self.assertFalse(reader.running_detail(frame,Candidate(name,35000,'dark_elixir',(0,0))))
         for left,top,right,bottom in ((.79,.82,.895,.865),(.865,.04,.907,.113),(.26,.035,.73,.095)):
@@ -490,6 +539,29 @@ class UpgradeRunnerTests(unittest.TestCase):
         self.assertEqual(result['status'],'started')
         points=[call.args for call in self.runner.input.tap.call_args_list]
         self.assertEqual(points,[(10,10),(50,50),(80,10)])
+
+    def test_missing_close_point_keeps_the_receipt_and_never_repeats_payment(self):
+        self.runner.reader.running_detail.return_value = True
+        self.runner.reader.detail_close.return_value = None
+        self.assertEqual(self.runner.run('research', execute=True)['status'], 'needs_review')
+        self.assertIn('pending', self.runner.state())
+        self.assertEqual([c.args for c in self.runner.input.tap.call_args_list], [(10,10), (50,50)])
+
+    def test_electro_dragon_settles_on_two_screens_without_replaying_payment(self):
+        frame = cv2.imread(str(UpgradeImageTests.fixtures/'electro-dragon-running-controls.png'))
+        self.item.update(name='Electro Dragon', cost=7_000_000, currency='elixir')
+        r = self.runner
+        r.reader.confirmation.return_value = dict(point=(50,50), level_text='Upgrade Electro Dragon to Level 3?')
+        r.reader.active_names.return_value = []
+        r.reader.purchase_response = UpgradeReader().purchase_response
+        r._research_level = MagicMock(return_value=3)
+        r.capture.screenshot.side_effect = ['list', 'confirm', 'confirm', frame, frame.copy()]
+        self.assertEqual(r.run('research', execute=True)['status'], 'started')
+        self.assertEqual(r.capture.screenshot.call_count, 5)
+        self.assertEqual([c.args for c in r.input.tap.call_args_list], [(10,10), (50,50), (1642,79)])
+        self.assertNotIn('pending', r.state())
+        self.assertEqual(r.state()['last_completed']['verified_by'], 'running_detail')
+        self.assertEqual(r.state()['last_completed']['target_level'], 3)
 
     def test_pet_original_detail_can_be_closed_but_requires_busy_slot_and_name(self):
         self.report.update(kind='pets')

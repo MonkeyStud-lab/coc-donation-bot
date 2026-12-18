@@ -280,11 +280,12 @@ def _return_notice(frame):
             or defense_results_return_button(frame))
 
 
-def _relaunch_after_results(session, checkpoint, frame):
+def _relaunch_after_results(session, checkpoint, frame, *, popup=False):
     from coc_bot.adb.app import AppController
     from coc_bot.adb.client import AdbError, AdbStopped
     from coc_bot.vision.battle_menu import active_battle_ready, battlefield_ready, home_build_control_visible
-    from coc_bot.progression.home import recover_home_overlay
+    from coc_bot.progression.home import recover_home_overlay, stalled_home_popup
+    from coc_bot.vision.notices import dimmed_home_popup
 
     stop = session.client.stop_check
     state = checkpoint.load()
@@ -304,19 +305,26 @@ def _relaunch_after_results(session, checkpoint, frame):
                 and not active_battle_ready(image, stop_check=stop))
 
     check_stop(stop)
-    if not finished(frame):
+    if not popup and not finished(frame):
         return False
-    session._sleep(1.)
+    session._sleep(4. if popup else 1.)
     check_stop(stop)
     fresh = session.capture.screenshot()
-    if fresh.shape != frame.shape or not finished(fresh):
+    check_stop(stop)
+    if popup:
+        if not stalled_home_popup(frame, fresh, nav.classifier, stop):
+            return False
+    elif fresh.shape != frame.shape or not finished(fresh):
         return False
+    if checkpoint.load() != state or not can_recover_returning_attack(session.config):
+        raise RecoveryRequired('Pending actions changed while confirming the post-battle screen')
     check_stop(stop)
     # Reserve the single restart before sending it so a worker restart cannot
     # repeat it. Preserve the existing attack and camera receipts.
     checkpoint.update(relaunch_attempted=True)
     check_stop(stop)
-    logger.warning('Stuck on a verified post-battle screen — relaunching Clash once')
+    logger.warning('Stuck on {} — relaunching Clash once',
+                   'an unknown popup over the village' if popup else 'a verified post-battle screen')
     app = AppController(session.client, session.config, session.capture)
     app.stop_check = stop
     app.force_stop()
@@ -342,7 +350,7 @@ def _relaunch_after_results(session, checkpoint, frame):
             if nav.donation_nav is not None and recover_home_overlay(nav.donation_nav, frame):
                 session._sleep(1.)
                 continue
-            if home_build_control_visible(frame):
+            if not dimmed_home_popup(frame) and home_build_control_visible(frame):
                 return True
         session._sleep(1.)
     raise RecoveryRequired('Clash relaunched but Home could not be verified. '
@@ -368,7 +376,7 @@ def _recover_attack(session, *, tracker, verify_account):
     """Recover only navigation; no army selection, map inputs or upgrade actions.
 
     Unknown screens exhaust three observation attempts and fail closed. Stalled
-    results can trigger one Clash relaunch per attack. Stop never triggers
+    results or a persistent village popup allow one relaunch per attack. Stop never triggers
     cleanup taps, and a live battle is allowed to finish.
     """
     if not pending(session.config):
@@ -388,6 +396,7 @@ def _recover_attack(session, *, tracker, verify_account):
                                           battlefield_ready, active_battle_ready, reward_continue_button)
     from coc_bot.attack.planned_farmer import restore_camera
     from coc_bot.vision.connection_dialog import recover_connection_error
+    from coc_bot.vision.notices import dimmed_home_popup
     from coc_bot.vision.opponent_search import search_return_button
     deadline = time.monotonic()+240
     reward_stage = None
@@ -466,6 +475,21 @@ def _recover_attack(session, *, tracker, verify_account):
         if donation is not None and recover_home_bonus(donation,frame):
             session._sleep(.6)
             continue
+        if state['phase'] == 'returning_home' and dimmed_home_popup(frame):
+            # The shaded controls belong to Home, but cannot verify a return.
+            # Try specific free notices before considering a restart. An old
+            # exhausted unknown-screen budget must not strand this checkpoint.
+            from coc_bot.progression.home import recover_home_overlay
+            if not can_recover_returning_attack(session.config):
+                raise RecoveryRequired('Another pending action blocks popup recovery')
+            if donation is not None and recover_home_overlay(donation, frame):
+                session._sleep(1.)
+                continue
+            if state.get('relaunch_attempted'):
+                break
+            if _relaunch_after_results(session, checkpoint, frame, popup=True):
+                return _recover_attack(session, tracker=tracker, verify_account=True)
+            continue  # Re-evaluate a changed screen without tapping through it.
         if donation is not None and nav.classifier._clan_chat_anchor_visible(frame):
             home = True
             if (session.config.data_dir/'attack-planner/camera-pending.json').exists():

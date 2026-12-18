@@ -353,6 +353,84 @@ class RecoveryTests(TestCase):
         self.session.input.tap.assert_not_called()
         self.assertTrue(self.checkpoint.path.exists())
 
+    def unknown_village_popup(self):
+        frame = cv2.imread(str(Path(__file__).parent / 'fixtures/accounts/hammer-jam.png'))
+        frame[636:950, 300:1560] = 35  # New artwork and buttons, same shaded village.
+        self.nav.classifier.find_reload_game_button.return_value = None
+        self.nav.classifier.looks_like_live_replay.return_value = False
+        self.nav.classifier.looks_like_surrender_dialog.return_value = False
+        self.checkpoint.update('returning_home', attempts=3, entered_opponent=True)
+        self.session.capture.screenshot.return_value = frame
+        self.session.config = replace(self.config, game_load_timeout_seconds=2)
+        return frame
+
+    def test_unknown_village_popup_reloads_before_home_even_with_exhausted_attempts(self):
+        self.unknown_village_popup()
+        self.mocks[2].return_value = True  # Build can show through the card.
+        self.nav.classifier._clan_chat_anchor_visible.side_effect = [False, True]
+        journal = self.checkpoint.load()['id']
+        with patch('coc_bot.adb.app.AppController') as app, \
+                patch('coc_bot.accounts.navigation.verify_session') as verify, \
+                patch('coc_bot.progression.home.recover_home_overlay', return_value=False):
+            def launch():
+                self.assertTrue(self.checkpoint.load()['relaunch_attempted'])
+                self.session.capture.screenshot.return_value = self.frame
+            app.return_value.launch.side_effect = launch
+            self.tracker.mark_farm_success.side_effect = lambda **_: verify.assert_called_once()
+            self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        app.return_value.force_stop.assert_called_once()
+        app.return_value.launch.assert_called_once()
+        self.tracker.mark_farm_success.assert_called_once_with(attack_id=journal)
+        self.session.input.tap.assert_not_called()
+        self.session.input.back.assert_not_called()
+        self.assertFalse(self.checkpoint.path.exists())
+
+    def test_persistent_unknown_popup_cannot_loop_or_complete_attack(self):
+        self.unknown_village_popup()
+        self.mocks[2].return_value = True
+        with patch('coc_bot.adb.app.AppController') as app, \
+                patch('coc_bot.progression.home.recover_home_overlay', return_value=False):
+            for _ in range(2):
+                with self.assertRaises(RecoveryRequired):
+                    recover_attack(self.session, tracker=self.tracker)
+        app.return_value.force_stop.assert_called_once()
+        app.return_value.launch.assert_called_once()
+        self.assertTrue(self.checkpoint.load()['relaunch_attempted'])
+        self.tracker.mark_farm_success.assert_not_called()
+        self.session.input.tap.assert_not_called()
+        self.session.input.back.assert_not_called()
+
+    def test_vanishing_popup_rechecks_home_without_restarting_or_tapping(self):
+        popup = self.unknown_village_popup()
+        self.session.capture.screenshot.side_effect = [popup, self.frame, self.frame, self.frame]
+        self.mocks[2].return_value = True
+        self.nav.classifier._clan_chat_anchor_visible.side_effect = [False, True]
+        with patch('coc_bot.adb.app.AppController') as app, \
+                patch('coc_bot.progression.home.recover_home_overlay', return_value=False):
+            self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        app.assert_not_called()
+        self.session.input.tap.assert_not_called()
+
+    def test_new_payment_or_stop_between_popup_observations_prevents_restart(self):
+        popup = self.unknown_village_popup()
+        for case in ('stop', 'payment'):
+            with self.subTest(case=case), patch('coc_bot.adb.app.AppController') as app, \
+                    patch('coc_bot.progression.home.recover_home_overlay', return_value=False):
+                self.session.client.stop_check = Mock(return_value=False)
+                def captures():
+                    yield popup
+                    if case == 'stop':
+                        self.session.client.stop_check.return_value = True
+                    else:
+                        atomic_json(self.config.data_dir/'upgrades/state.json', {'pending': {'phase': 'paying'}})
+                    yield popup
+                self.session.capture.screenshot.side_effect = captures()
+                with self.assertRaises(AdbStopped if case == 'stop' else RecoveryRequired):
+                    recover_attack(self.session, tracker=self.tracker)
+                app.assert_not_called()
+                self.assertNotIn('relaunch_attempted', self.checkpoint.load())
+                self.tracker.mark_farm_success.assert_not_called()
+
     def test_relaunch_timeout_preserves_receipt_and_does_not_retry(self):
         self.stalled_results()
         self.session.config = replace(self.config, game_load_timeout_seconds=2)

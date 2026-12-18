@@ -74,6 +74,7 @@ class DonationBot:
             scale_range=self.config.scale_range,
         )
         self.navigator = Navigator(self.config, self.capture, self.nav_input, self.matcher)
+        self.navigator.recover_blocked_chat = self._verify_after_popup
         self.chat_monitor = ChatMonitor(
             self.config, self.capture, self.donation_input, self.matcher, debug=debug
         )
@@ -1002,6 +1003,22 @@ class DonationBot:
         request = self.chat_monitor.find_donate_request(frame)
         return request is not None and self._should_handle_request(request)
 
+    def _verify_after_popup(self) -> bool:
+        """Let account navigation own the restart and re-read the village before donating."""
+        from coc_bot.accounts.navigation import verify_session
+        from coc_bot.accounts.startup import idle_for_restart
+        if (self.should_stop() or self.config.dry_run or not self.config.account_tag
+                or not idle_for_restart(self.config)):
+            return False
+        self.__dict__.pop('_verified_handoff', None)
+        try:
+            verify_session(self, self.should_stop)
+        except (ValueError, AdbError) as exc:
+            if self.should_stop():
+                return False
+            raise ActionNeedsReview(f'Could not verify the account after popup recovery: {exc}') from exc
+        return not self.should_stop()
+
     def _ensure_chat_open(self, frame=None) -> bool:
         """
         Re-open clan chat if the user closed it or we drifted to home/unknown.
@@ -1015,7 +1032,9 @@ class DonationBot:
         self.last_screen = screen.value
         global_chat = screen != ScreenType.DONATION_PANEL and self.navigator.classifier.is_global_chat(
             frame, allow_ocr=False)
-        if screen in (ScreenType.CLAN_CHAT, ScreenType.DONATION_PANEL) and not global_chat:
+        from coc_bot.vision.notices import dimmed_home_popup
+        if (screen in (ScreenType.CLAN_CHAT, ScreenType.DONATION_PANEL) and not global_chat
+                and not dimmed_home_popup(frame)):
             self._unknown_streak = 0
             return True
         if screen in (ScreenType.UNKNOWN, ScreenType.LOADING):
@@ -1256,7 +1275,12 @@ class DonationBot:
         screen = self.navigator.classify(frame, mode=BotMode.ANY)
         self.last_screen = screen.value
         logger.info("Recovery saw screen={}", screen.value)
-        if screen in (
+        from coc_bot.vision.notices import dimmed_home_popup
+        if dimmed_home_popup(frame):
+            # Chat recovery checks known controls, then re-verifies the account.
+            # Do not BACK through an unknown modal or tap the shaded HUD.
+            pass
+        elif screen in (
             ScreenType.ATTACK_MENU,
             ScreenType.MATCHMAKING,
             ScreenType.BATTLE,

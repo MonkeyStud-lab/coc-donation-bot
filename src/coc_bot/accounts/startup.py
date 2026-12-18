@@ -14,6 +14,13 @@ def unresolved(config):
             or layout.get('pending') or layout.get('last_survey', {}).get('payment'))
 
 
+def idle_for_restart(config):
+    return not (unresolved(config)
+                or read(config.data_dir/'builder_base/upgrades.json', {}).get('pending')
+                or read(config.data_dir/'reinforcements/state.json', {}).get('status')
+                in ('send_pending', 'send_unconfirmed'))
+
+
 def recognize_loaded(store, session, lease, stop):
     """Never register/guess an identity, abandon a receipt, or reuse old settings."""
     from coc_bot.accounts.navigation import AccountNavigator
@@ -23,6 +30,7 @@ def recognize_loaded(store, session, lease, stop):
     if before is None or unresolved(session.config):
         return None  # Existing account-specific recovery owns this startup.
     nav = AccountNavigator(session, stop)
+    nav.allow_popup_restart = True
     identity = nav.identity(before)
     nav.check()
     state = store.load()

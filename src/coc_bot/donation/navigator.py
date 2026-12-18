@@ -36,6 +36,7 @@ class Navigator:
         self._template_cache: dict[str, np.ndarray] = {}
         self._last_jump_at = 0.0
         self.stop_check: Callable[[], bool] | None = None
+        self.recover_blocked_chat: Callable[[], bool] | None = None
         self._idle_reload_times: list[float] = []
 
     def _stopping(self) -> bool:
@@ -71,6 +72,7 @@ class Navigator:
         deadline = time.time() + timeout
 
         close_streak = 0
+        popup_rechecked = False
         auxiliary_recovery = AuxiliaryRecovery(self.classifier, self.input, self._stopping)
         # Full classify: may be recovering from farm / boot / desync.
         prev_mode = self.mode
@@ -91,6 +93,17 @@ class Navigator:
                     or recover_free_chest(self,frame) or recover_home_bonus(self,frame)):
                     if self._sleep(.6):return False
                     continue
+                from coc_bot.vision.notices import dimmed_home_popup
+                if dimmed_home_popup(frame):
+                    from coc_bot.progression.home import recover_home_overlay
+                    if recover_home_overlay(self, frame):
+                        if self._sleep(.6):return False
+                        continue
+                    if popup_rechecked or not self.recover_blocked_chat or not self.recover_blocked_chat():
+                        return False
+                    popup_rechecked = True
+                    deadline = time.time() + timeout
+                    continue  # Reacquire chat on a new frame after verification.
                 if self.classifier.is_global_chat(frame, allow_ocr=False):
                     self._return_from_global_chat(frame)
                     if self._sleep(0.8):

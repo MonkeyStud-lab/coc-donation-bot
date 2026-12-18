@@ -748,6 +748,18 @@ class AttackNavigator:
         self.input.tap(fx, fy, jitter=0)
         return True
 
+    def _return_overlay(self, frame):
+        """Handle known Home notices before using any controls visible behind them."""
+        from coc_bot.progression.home import recover_home_announcement, recover_home_bonus
+        from coc_bot.vision.notices import dimmed_home_popup
+        nav = self.donation_nav
+        if nav is not None and (recover_home_announcement(nav, frame) or recover_home_bonus(nav, frame)):
+            return "handled"
+        if dimmed_home_popup(frame):
+            logger.warning("Village covered by a popup — deferring to saved attack recovery")
+            return "blocked"
+        return None
+
     def return_home_from_attack(self) -> bool:
         """
         After Return Home (or while leaving attack UI): only chase home village.
@@ -761,8 +773,10 @@ class AttackNavigator:
                 logger.info("return_home_from_attack: stop requested — aborting")
                 return False
             frame = self.capture.screenshot()
-            from coc_bot.progression.home import recover_home_bonus
-            if self.donation_nav is not None and recover_home_bonus(self.donation_nav,frame):
+            overlay = self._return_overlay(frame)
+            if overlay == "blocked":
+                return False
+            if overlay == "handled":
                 if self._sleep(.6):return False
                 continue
             screen = self.classify(frame, mode=BotMode.ATTACK)
@@ -813,8 +827,9 @@ class AttackNavigator:
                 continue
 
             if screen == ScreenType.POPUP and self.donation_nav is not None:
-                logger.info("Dismissing post-battle popup (e.g. Star Bonus)")
-                self.donation_nav._dismiss_popup(frame)  # noqa: SLF001
+                from coc_bot.progression.home import recover_home_overlay
+                if not recover_home_overlay(self.donation_nav, frame):
+                    return False
                 if self._sleep(0.9):
                     return False
                 continue
@@ -828,8 +843,9 @@ class AttackNavigator:
                     self.donation_nav is not None
                     and self.classifier.looks_like_blocking_popup(frame)
                 ):
-                    logger.info("Home under a blocking popup — dismissing")
-                    self.donation_nav._dismiss_popup(frame)  # noqa: SLF001
+                    from coc_bot.progression.home import recover_home_overlay
+                    if not recover_home_overlay(self.donation_nav, frame):
+                        return False
                     if self._sleep(0.9):
                         return False
                     continue
@@ -840,7 +856,7 @@ class AttackNavigator:
                 outcome = self._confirm_leave_via_clan_chat()
                 if outcome == "confirmed":
                     return True
-                if outcome == "stopped":
+                if outcome in ("stopped", "blocked"):
                     return False
                 if self._sleep(0.8):
                     return False
@@ -909,7 +925,7 @@ class AttackNavigator:
         Does not check battle-results / green CTA / battlefield heuristics — those
         false-trigger on the real home village and loop Return Home taps.
 
-        Returns: confirmed | failed | stopped
+        Returns: confirmed | failed | stopped | blocked
         """
         if not getattr(self.config, 'donation_enabled', True) and self.donation_nav is not None:
             from coc_bot.progression.home import ensure_home
@@ -930,8 +946,10 @@ class AttackNavigator:
             if self._stopping():
                 return "stopped"
             frame = self.capture.screenshot()
-            from coc_bot.progression.home import recover_home_bonus
-            if recover_home_bonus(self.donation_nav,frame):
+            overlay = self._return_overlay(frame)
+            if overlay == "blocked":
+                return "blocked"
+            if overlay == "handled":
                 if self._sleep(.6):return 'stopped'
                 continue
 
@@ -968,7 +986,9 @@ class AttackNavigator:
 
             screen = self.classify(frame, mode=BotMode.ATTACK)
             if screen == ScreenType.POPUP:
-                self.donation_nav._dismiss_popup(frame)  # noqa: SLF001
+                from coc_bot.progression.home import recover_home_overlay
+                if not recover_home_overlay(self.donation_nav, frame):
+                    return "blocked"
                 if self._sleep(0.9):
                     return "stopped"
                 continue

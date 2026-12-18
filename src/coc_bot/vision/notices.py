@@ -231,9 +231,55 @@ def black_friday_close_button(frame):
     return None
 
 
+def complete_set_close_button(frame):
+    """Complete Your Set! shares the store X, but has its own title and Dismiss button."""
+    return _announcement_close(frame, [
+        ('complete_set_title', (500, 633, 1360, 756)),
+        ('complete_set_dismiss', (725, 814, 1135, 970)),
+        ('black_friday_close', (1520, 55, 1650, 180)),
+    ])
+
+
 def home_announcement_close_button(frame):
-    return (black_friday_close_button(frame) or hammer_jam_close_button(frame) or gold_pass_offer_close_button(frame)
+    return (complete_set_close_button(frame) or black_friday_close_button(frame)
+            or hammer_jam_close_button(frame) or gold_pass_offer_close_button(frame)
             or mass_mommas_close_button(frame) or town_hall_19_close_button(frame))
+
+
+def dimmed_home_popup(frame):
+    """Detect a lit foreground over the dimmed village. Never authorizes a tap."""
+    if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3
+            or not frame.shape[0] or not 1.6 < frame.shape[1] / frame.shape[0] < 1.95):
+        return False
+    # Both bottom controls survive news cards, even when the usual Home OCR
+    # cannot read the shaded Build label. The sword distinguishes Builder Base.
+    gray = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (926, 524),
+                      interpolation=cv2.INTER_AREA)
+    for name, region, threshold in (
+        ('dimmed_build', gray[407:522, 810:925], .95),
+        ('dimmed_battle', gray[408:522, 8:114], .81),  # sword artwork varies
+    ):
+        ref = _reference(name)
+        if ref is None:
+            return False
+        template = ref[:, :, 0]
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))
+        observed = region[y:y+template.shape[0], x:x+template.shape[1]]
+        if score < threshold or not .80 * template.mean() <= observed.mean() <= 1.25 * template.mean():
+            return False
+    return cv2.countNonZero(cv2.inRange(gray[50:475, 145:781], 210, 255)) >= 300
+
+
+def same_home_popup(first, second):
+    """Reject loading transitions, stacked dialogs and changed foregrounds."""
+    if (not dimmed_home_popup(first) or not dimmed_home_popup(second)
+            or first.shape != second.shape):
+        return False
+
+    def foreground(frame):
+        return cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA)[6:48, 16:80]
+
+    return cv2.absdiff(foreground(first), foreground(second)).mean() < 4
 
 
 def event_ended_button(frame):

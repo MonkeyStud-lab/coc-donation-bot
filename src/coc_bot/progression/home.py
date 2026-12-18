@@ -8,6 +8,21 @@ from coc_bot.auxiliary_recovery import AuxiliaryRecovery
 from coc_bot.vision.battle_menu import _white_label
 
 
+def stalled_home_popup(frame, fresh, classifier, stop):
+    """Only a stationary modal over the village can justify an app restart."""
+    from coc_bot.vision.battle_menu import active_battle_ready, battlefield_ready
+    from coc_bot.vision.notices import same_home_popup
+    if (stop and stop()) or not same_home_popup(frame, fresh):
+        return False
+    for image in (frame, fresh):
+        if ((stop and stop()) or classifier.looks_like_live_replay(image)
+                or classifier.looks_like_surrender_dialog(image)
+                or battlefield_ready(image, stop_check=stop)
+                or active_battle_ready(image, stop_check=stop)):
+            return False
+    return not (stop and stop())
+
+
 def recover_home_bonus(nav,frame):
     from coc_bot.vision.notices import home_star_bonus_button
     point=home_star_bonus_button(frame)

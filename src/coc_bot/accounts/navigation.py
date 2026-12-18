@@ -274,6 +274,9 @@ def saved_switch(nav, store, *, resume=False):
 
 
 class AccountNavigator:
+    allow_popup_restart = False
+    _popup_relaunched = False
+
     def __init__(self, session, stop=lambda: False):
         self.session, self.stop = session, stop
         self.capture = session.capture
@@ -327,17 +330,47 @@ class AccountNavigator:
         profiles = getattr(self, 'switch_profiles', None)
         if profiles is None:
             return True
-        from coc_bot.accounts.startup import unresolved
-        from coc_bot.accounts.store import read
+        from coc_bot.accounts.startup import idle_for_restart
         from coc_bot.config import load_config
         store, account_ids = profiles
         for account_id in set(account_ids):
             with store.scope(account_id):
-                config = load_config()
-                if (unresolved(config) or read(config.data_dir/'builder_base/upgrades.json', {}).get('pending')
-                        or read(config.data_dir/'reinforcements/state.json', {}).get('status')
-                        in ('send_pending', 'send_unconfirmed')):
+                if not idle_for_restart(load_config()):
                     return False
+        return True
+
+    def recover_home_popup(self, frame):
+        """An opaque village prompt may justify a restart, never a guessed identity."""
+        from coc_bot.accounts.startup import idle_for_restart
+        from coc_bot.progression.home import stalled_home_popup
+        from coc_bot.vision.notices import dimmed_home_popup
+        profiles = getattr(self, 'switch_profiles', None)
+        if not (profiles or self.allow_popup_restart) or not dimmed_home_popup(frame):
+            return False
+        if self._popup_relaunched:
+            raise SwitchNotReady('Village popup persisted after reload. Account verification is pending.')
+        self.check()
+        if interrupted_sleep(4, self.stop):
+            self.check()
+        if not stalled_home_popup(frame, self.frame(), self.session.navigator.classifier, self.stop):
+            return True  # Reobserve instead of using the old frame for navigation.
+        if self.session.config.dry_run or not self.switch_restart_safe():
+            raise SwitchNotReady('An unfinished action or practice mode blocks popup recovery')
+        if profiles:
+            store, ids = profiles
+            current = store.load()
+            intent = current.get('pending') or {}
+            if (intent.get('kind') != 'switch' or current['active'] != ids[0]
+                    or ids != (intent.get('previous'), intent.get('target'))):
+                raise ValueError('Saved switch changed during popup recovery')
+        elif not idle_for_restart(self.session.config):
+            raise SwitchNotReady('An unfinished action blocks popup recovery')
+        self.check()
+        self._popup_relaunched = True
+        logger.warning('Unknown popup over the village — relaunching Clash once before identity verification')
+        self.session.app.force_stop()
+        self.check()
+        self.session.app.launch()
         return True
 
     def recover_tag_conflict(self, conflict, intent):
@@ -445,6 +478,7 @@ class AccountNavigator:
                     raise ValueError('Upgrade sidebar did not settle before account recovery')
                 self.tap((round(frame.shape[1]*.984),round(frame.shape[0]*.032)))
                 sidebar_closed=True
+            elif self.recover_home_popup(frame):unknown=0
             elif ((find(frame,'my_profile',(.1,.02,.24,.13)) and find(frame,'menu_close',(.84,.02,.91,.14)))
                   or find(frame,'switch_heading',(.71,.30,1,.48)) or home_build_control_visible(frame)
                   or nav.classifier._clan_chat_anchor_visible(frame) or army_editor_close_button(frame,self.stop)
@@ -669,7 +703,8 @@ class AccountNavigator:
         while time.monotonic() < deadline:
             frame = self.frame()
             from coc_bot.progression.home import recover_home_overlay
-            if recover_home_overlay(self.session.navigator,frame) or self.waiting_for_switch(frame):
+            if (recover_home_overlay(self.session.navigator,frame) or self.waiting_for_switch(frame)
+                    or self.recover_home_popup(frame)):
                 if interrupted_sleep(.5,self.stop):self.check()
                 continue
             from coc_bot.vision.battle_menu import home_build_control_visible
@@ -835,6 +870,7 @@ def verify_session(session, stop=lambda: False):
             return
         logger.info('Account handoff screen changed; repeating full identity verification')
     nav = AccountNavigator(session, stop)
+    nav.allow_popup_restart = True
     if nav.identity()['tag'] != expected:
         raise ValueError('Loaded account differs from the selected profile. Open Accounts to finish adding or confirm the loaded account.')
     nav.button('menu_close', (.84, .02, .91, .14))

@@ -512,6 +512,12 @@ class Navigator:
             self._idle_reload_times.append(now)
             ScreenClassifier.arm_live_replay_watch()
             return True
+        from coc_bot.vision.notices import dimmed_home_popup
+        if dimmed_home_popup(frame):
+            # Never let a stored Okay point hit Update or an unknown store offer.
+            from coc_bot.progression.home import recover_home_announcement, recover_home_bonus, recover_optional_update
+            return (recover_optional_update(self, frame) or recover_home_announcement(self, frame)
+                    or recover_home_bonus(self, frame))
         template = self.load_template("popup_dismiss")
         if template is not None:
             match = self.matcher.find(frame, template)

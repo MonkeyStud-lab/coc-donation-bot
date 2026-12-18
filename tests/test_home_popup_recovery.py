@@ -15,7 +15,7 @@ from coc_bot.attack.recovery import _return_notice
 from coc_bot.bot import DonationBot
 from coc_bot.config import load_config
 from coc_bot.donation.navigator import Navigator
-from coc_bot.progression.home import stalled_home_popup
+from coc_bot.progression.home import recover_home_overlay, recover_optional_update, stalled_home_popup
 from coc_bot.runtime.verification import ActionNeedsReview
 from coc_bot.vision import notices
 from coc_bot.vision.screens import ScreenType
@@ -38,6 +38,13 @@ def cosmetics():
         anchor = notices._reference(name)
         h, w = anchor.shape[:2]
         frame[y:y+h, x:x+w] = anchor
+    return frame
+
+
+def update_offer():
+    frame = unknown_popup()
+    frame[284:760, 508:1346] = cv2.resize(notices._reference('optional_update'), (838, 476),
+                                          interpolation=cv2.INTER_NEAREST)
     return frame
 
 
@@ -78,6 +85,33 @@ class HomePopupTests(TestCase):
         self.assertEqual(self.attack._confirm_leave_via_clan_chat(), 'blocked')
         self.input.tap.assert_not_called()
         self.input.back.assert_not_called()
+
+    def test_verified_optional_update_dismisses_once_using_back_not_a_stored_tap(self):
+        offer = update_offer()
+        self.assertTrue(notices.optional_update_visible(offer))
+        self.capture.screenshot.return_value = offer.copy()
+        self.chat.classifier.find_reload_game_button = Mock(return_value=None)
+        self.config.tap_points = {'dismiss_popup': (930, 660)}
+        self.assertTrue(recover_home_overlay(self.chat, offer))
+        self.assertFalse(self.chat._dismiss_popup(offer))
+        self.assertFalse(self.chat._dismiss_popup(unknown_popup()))
+        self.input.back.assert_called_once()
+        self.input.tap.assert_not_called()
+
+    def test_update_wording_button_and_home_are_required_on_both_frames(self):
+        offer = update_offer()
+        for y0, y1, x0, x1 in ((270, 371, 600, 1220), (440, 520, 525, 1325),
+                               (582, 755, 730, 1150), (810, 1048, 1600, 1853)):
+            bad = offer.copy()
+            bad[y0:y1, x0:x1] = 0
+            self.assertFalse(notices.optional_update_visible(bad))
+            self.capture.screenshot.return_value = bad
+            self.assertFalse(recover_optional_update(self.chat, offer))
+        self.capture.screenshot.return_value = offer
+        self.chat.stop_check = lambda: True
+        self.assertFalse(recover_optional_update(self.chat, offer))
+        self.input.back.assert_not_called()
+        self.input.tap.assert_not_called()
 
     def test_mask_requires_dimmed_village_and_bright_foreground(self):
         covered = unknown_popup()

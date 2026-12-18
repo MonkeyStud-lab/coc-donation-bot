@@ -51,6 +51,24 @@ def recover_home_announcement(nav,frame):
     return True
 
 
+def recover_optional_update(nav, frame):
+    """Android Back dismisses this specific offer without entering the store."""
+    from coc_bot.vision.notices import optional_update_visible
+    if not optional_update_visible(frame):
+        nav.__dict__.pop('_update_back_sent', None)
+        return False
+    if nav._stopping() or nav.__dict__.get('_update_back_sent'):
+        return False
+    fresh = nav.capture.screenshot()
+    if (nav._stopping() or not optional_update_visible(fresh) or fresh.shape != frame.shape
+            or nav._stopping()):
+        return False
+    nav._update_back_sent = True
+    logger.info('Verified optional Clash update over Home — dismissing with Back')
+    nav.input.back()
+    return True
+
+
 def recover_free_chest(nav,frame):
     from coc_bot.vision.notices import free_chest_tap_point
     point=free_chest_tap_point(frame,nav._stopping)
@@ -88,6 +106,7 @@ def recover_home_overlay(nav, frame):
     reload = nav.classifier.find_reload_game_button(frame)
     if isinstance(reload, tuple) and len(reload)==2:
         return nav._dismiss_popup(frame) is not False
+    if recover_optional_update(nav, frame):return True
     if recover_home_announcement(nav,frame):return True
     if recover_reward_summary(nav,frame):return True
     if recover_free_chest(nav,frame):return True

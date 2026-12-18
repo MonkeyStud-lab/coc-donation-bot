@@ -282,6 +282,25 @@ def same_home_popup(first, second):
     return cv2.absdiff(foreground(first), foreground(second)).mean() < 4
 
 
+def optional_update_visible(frame):
+    """The dismissible Update Available offer over Home, never the required update at boot."""
+    if not dimmed_home_popup(frame):
+        return False
+    ref = _reference('optional_update')
+    if ref is None:
+        return False
+    card = cv2.resize(frame, (926, 524), interpolation=cv2.INTER_AREA)[142:380, 254:673]
+    if card.shape != ref.shape or cv2.absdiff(card, ref).mean() > 5:
+        return False
+    # Independently require the heading, the optional wording and the Update
+    # button. The button is a visual landmark only, never an input target.
+    for top, bottom in ((0, 47), (70, 129), (150, 238)):
+        score = cv2.matchTemplate(card[top:bottom], ref[top:bottom], cv2.TM_CCOEFF_NORMED)
+        if score[0, 0] < .98:
+            return False
+    return True
+
+
 def event_ended_button(frame):
     if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:return None
     image=cv2.resize(frame,(1853,1048))

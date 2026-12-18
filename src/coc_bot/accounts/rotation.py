@@ -562,7 +562,7 @@ class AccountFleet:
         return receipt
 
     def _finish_switch(self, session, lease, *, resume):
-        from coc_bot.accounts.navigation import AccountNavigator, SwitchNotReady, TagConflict, saved_switch
+        from coc_bot.accounts.navigation import AccountNavigator, PopupBlocked, SwitchNotReady, TagConflict, saved_switch
         from coc_bot.accounts.handoff import VerifiedHandoff
         from coc_bot.stop import interrupted_sleep
         intent = self.store.load()['pending']
@@ -577,6 +577,8 @@ class AccountFleet:
                 raise ValueError('Account switch recovery is blocked by an unfinished action')
             try:
                 identity = saved_switch(nav, self.store, resume=resume)
+            except PopupBlocked:
+                raise
             except SwitchNotReady as exc:
                 self.activity = 'Waiting to verify switch to '+target['nickname']
                 if self.cancel.is_set() or self.finish_action:

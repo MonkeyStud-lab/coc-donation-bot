@@ -308,6 +308,8 @@ class UpdatedMenuTests(unittest.TestCase):
             with self.subTest(collected=collected):
                 nav = self.navigator(True)
                 nav.classify = MagicMock(side_effect=[ScreenType.POPUP, ScreenType.BATTLE])
+                nav.capture.screenshot.side_effect = self.frame
+                nav.capture.native_pair.return_value = True
                 nav.battlefield_ready = MagicMock(side_effect=[False, True])
                 nav.open_attack_menu = MagicMock(return_value=True)
                 nav.start_unranked_battle = MagicMock(return_value=True)

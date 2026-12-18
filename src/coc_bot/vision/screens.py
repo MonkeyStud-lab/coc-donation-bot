@@ -11,6 +11,7 @@ from coc_bot.vision import recorder
 from coc_bot.vision.auxiliary import AuxiliaryPage, AuxiliaryPageDetector
 from coc_bot.vision.matcher import TemplateMatcher
 from coc_bot.vision.idle_dialog import IdleDialogDetector
+from coc_bot.vision.popups import foreground
 
 
 class ScreenType(str, Enum):
@@ -115,6 +116,7 @@ class ScreenClassifier:
         self._cache: dict[str, np.ndarray] = {}
         self._auxiliary = AuxiliaryPageDetector()
         self._idle_dialog = IdleDialogDetector()
+        self._foreground_cache = ()
 
     def find_reload_game_button(self, frame: np.ndarray) -> tuple[int, int] | None:
         return self._idle_dialog.detect(frame)
@@ -158,9 +160,11 @@ class ScreenClassifier:
         That icon is only on the village (chat closed). It disappears in battle,
         attack menus, and while clan chat is open — so it is the best home signal.
         """
-        return self._template_visible(frame, "open_chat")
+        return self._template_visible(frame, "open_chat") and not foreground(frame, self).blocked
 
     def _is_home_screen(self, frame: np.ndarray) -> bool:
+        if foreground(frame, self).blocked:
+            return False
         # Primary: chat icon visible ⇒ village home with chat closed.
         if self._open_chat_icon_visible(frame):
             return True
@@ -175,7 +179,7 @@ class ScreenClassifier:
 
     def _clan_chat_anchor_visible(self, frame: np.ndarray) -> bool:
         """Calibrated anchor visible in chat but hidden when the donation panel is open."""
-        return self._template_visible(frame, "clan_chat")
+        return self._template_visible(frame, "clan_chat") and not foreground(frame, self).blocked
 
     def _in_clan_chat_context(self, frame: np.ndarray) -> bool:
         """
@@ -378,6 +382,8 @@ class ScreenClassifier:
 
     def looks_like_blocking_popup(self, frame: np.ndarray) -> bool:
         """True for Welcome Back / event / news / Star Bonus modals that block play."""
+        if foreground(frame, self).blocked:
+            return True
         if self._template_visible(frame, "popup_dismiss") or self._template_visible(frame, "popup"):
             return True
         # Dimmed overlay alone can false-match busy villages; require the green Okay/Claim too.
@@ -862,8 +868,8 @@ class ScreenClassifier:
         return screen
 
     def _classify(self, frame: np.ndarray, mode: BotMode | None) -> ScreenType:
-        # Android dialog covers any game flow; background anchors are irrelevant.
-        if self.find_reload_game_button(frame) is not None:
+        # Home and chat controls may still be visible under an announcement.
+        if foreground(frame, self).blocked:
             return ScreenType.POPUP
         from coc_bot.vision.battle_menu import reward_continue_button
         if reward_continue_button(frame) is not None:
@@ -1043,7 +1049,7 @@ class ScreenClassifier:
 
     def is_donation_panel(self, frame: np.ndarray) -> bool:
         """True when the donate popup is up (does not require full classify)."""
-        return self._donation_panel_heuristic(frame)
+        return not self.looks_like_blocking_popup(frame) and self._donation_panel_heuristic(frame)
 
     def is_global_chat(self, frame: np.ndarray, *, allow_ocr: bool = True) -> bool:
         """True when the Chat Groups (global chat) drawer is open."""

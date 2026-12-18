@@ -21,6 +21,16 @@ class AuxiliaryPage:
     close: tuple[int, int] | None
 
 
+def bright_close_icon(button: np.ndarray, *, white_min=.08, red_min=.20) -> bool:
+    """A high template score also matches an X behind a second dialog."""
+    if button.size == 0:
+        return False
+    hue, saturation, value = cv2.split(cv2.cvtColor(button, cv2.COLOR_BGR2HSV))
+    white = (saturation < 60) & (value > 210)
+    red = ((hue < 12) | (hue > 170)) & (saturation > 120) & (value > 170)
+    return float(white.mean()) > white_min and float(red.mean()) > red_min
+
+
 @lru_cache(maxsize=16)
 def _anchor(name: str) -> np.ndarray | None:
     path = Path(__file__).with_name("assets") / f"{name}.png"
@@ -127,16 +137,6 @@ class AuxiliaryPageDetector:
         close = None
         if button is not None:
             x, y, bw, bh = button
-            hsv = cv2.cvtColor(small[y:y + bh, x:x + bw], cv2.COLOR_BGR2HSV)
-            # Correlation also matches dimmed UI underneath a blocking dialog.
-            # Require the white X to be bright and the button to be red before
-            # permitting a tap; otherwise recognition is informational only.
-            white = (hsv[:, :, 1] < 60) & (hsv[:, :, 2] > 210)
-            red = (
-                ((hsv[:, :, 0] < 12) | (hsv[:, :, 0] > 170))
-                & (hsv[:, :, 1] > 120)
-                & (hsv[:, :, 2] > 170)
-            )
-            if float(white.mean()) > 0.08 and float(red.mean()) > 0.20:
+            if bright_close_icon(small[y:y + bh, x:x + bw]):
                 close = (round((x + bw / 2) * w / 960), round((y + bh / 2) * h / 540))
         return AuxiliaryPage(screen, close)

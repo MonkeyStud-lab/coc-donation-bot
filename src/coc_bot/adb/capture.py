@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import tempfile
 import time
+import weakref
+from collections import deque
 from pathlib import Path
 
 import cv2
@@ -59,6 +61,15 @@ class ScreenCapture:
         self._inputs: list = []
         # Prefer the last method that worked (Waydroid often breaks exec-out).
         self._preferred_method: str | None = None
+        # Never count a copied Live preview, an older frame or a crop as
+        # independent confirmation. Identical pixels from two screencaps are OK.
+        self._native_frames = deque(maxlen=2)
+
+    def native_pair(self, first, second) -> bool:
+        pair = tuple(self._native_frames)
+        return (len(pair) == 2 and pair[0]() is first and pair[1]() is second
+                and first is not second and first.shape == second.shape
+                and not np.shares_memory(first, second))
 
     def bind_input(self, input_ctrl) -> None:
         """Link an InputController so its tap coords track screencap resolution."""
@@ -133,6 +144,7 @@ class ScreenCapture:
                     if self._preferred_method != method_name:
                         logger.info("Screencap OK via {} ({}x{})", method_name, w, h)
                         self._preferred_method = method_name
+                    self._native_frames.append(weakref.ref(frame))
                     publish_frame(self.client.device, frame)
                     recorder.on_frame(frame)  # no-op unless --record
                     return frame
@@ -182,6 +194,7 @@ class ScreenCapture:
                 self._last_size = (w, h)
                 for inp in self._inputs:
                     inp.set_frame_size(w, h)
+                self._native_frames.append(weakref.ref(frame))
                 publish_frame(self.client.device, frame)
                 recorder.on_frame(frame)
             return frame

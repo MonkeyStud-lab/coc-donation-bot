@@ -423,6 +423,11 @@ are not automatically uploaded to GitHub. Review exports for player names, chat,
 and device details before sharing. See [collection](docs/SMART_COLLECTION.md) and
 [labeling](docs/ANNOTATION_WORKFLOW.md).
 
+With screenshot collection enabled, open **Library → Popup review** to
+[review saved interruptions](docs/SMART_COLLECTION.md#review-unfamiliar-popups).
+Mark the foreground X or choose **No safe close**. Labels stay local and
+never control the game.
+
 ## Updating
 
 ### Bot updates

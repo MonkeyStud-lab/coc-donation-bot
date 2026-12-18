@@ -10,6 +10,7 @@ from coc_bot.progression.reader import balance_amount
 from coc_bot.progression.resources import HUD
 from coc_bot.upgrades.vision import crop
 from coc_bot.vision.battle_menu import home_build_control_visible
+from coc_bot.vision.auxiliary import bright_close_icon
 from coc_bot.vision.matcher import TemplateMatcher
 from coc_bot.vision.screens import BotMode, ScreenType
 
@@ -24,6 +25,10 @@ def _match(frame, name, region, scales, threshold):
     width_scale = frame.shape[1] / 1853
     matcher = TemplateMatcher(scale_range=[width_scale * scale for scale in scales])
     result = matcher.find_in_roi(frame, _reference(name), region, threshold=threshold)
+    if result and name == 'matchmaking_gold_close':
+        icon = frame[result.y:result.y + result.height, result.x:result.x + result.width]
+        if not bright_close_icon(icon):
+            return None
     return result.center if result else None
 
 

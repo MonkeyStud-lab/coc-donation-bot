@@ -99,6 +99,13 @@ class ArmyReview(Payload):
     corrections: list[dict] = Field(max_length=50)
 
 
+class PopupLabel(Payload):
+    decision: Literal['close', 'unsafe']
+    x: StrictInt | None = None
+    y: StrictInt | None = None
+    revision: StrictInt = Field(ge=0)
+
+
 def create_app(service=None, auth_path=None, origins=None, secure_cookie=False,
                scope=None, shared_auth=None, enable_simulation=True, password_required=False,
                shared_live_lock=None):
@@ -582,6 +589,52 @@ def create_app(service=None, auth_path=None, origins=None, secure_cookie=False,
         if path is None or not path.is_file() or not path.resolve().is_relative_to(base.resolve()):
             raise HTTPException(404, "Image not found")
         return FileResponse(path, media_type="image/png")
+
+    def popup_archives():
+        # The selected account can change between opening an image and saving
+        # its label. Pin the archive to a registered profile without switching.
+        store = accounts.store
+        for account in store.load()['accounts'] or [None]:
+            profile = store.profile(account) if account else store.root
+            root = profile / 'data/collection'
+            if root.resolve() == root and root.is_dir():
+                yield (account['id'] if account else 'local',
+                       account['nickname'] if account else 'Local profile', root)
+
+    @app.get('/api/library/popups')
+    def popup_queue():
+        from coc_bot.vision.popup_review import entries, capacity_warning
+        items, warnings = [], []
+        for profile, name, root in popup_archives():
+            if warning := capacity_warning(root):
+                warnings.append({'name': name, 'message': warning})
+            items.extend(dict(entry, profile=profile, name=name) for entry in entries(root))
+        items.sort(key=lambda item: item['last_seen'], reverse=True)
+        return {'items': items, 'warnings': warnings}
+
+    def popup_file(profile, ident, label=None):
+        from coc_bot.vision.popup_review import ReviewConflict, image_bytes, save_label
+        root = next((path for key, _, path in popup_archives() if key == profile), None)
+        if root is None:
+            raise HTTPException(404, 'Popup archive unavailable')
+        try:
+            if label is None:
+                return Response(image_bytes(root, ident), media_type='image/png')
+            return save_label(root, ident, **label.model_dump())
+        except ReviewConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (FileNotFoundError, KeyError, TypeError) as exc:
+            raise HTTPException(404, 'Popup screenshot unavailable') from exc
+        except OSError as exc:
+            raise HTTPException(503, 'Popup archive unavailable') from exc
+
+    @app.get('/api/library/popups/{profile}/{ident}/image')
+    def popup_image(profile: str, ident: str):
+        return popup_file(profile, ident)
+
+    @app.put('/api/library/popups/{profile}/{ident}/label')
+    def popup_label(profile: str, ident: str, body: PopupLabel):
+        return popup_file(profile, ident, body)
 
     @app.websocket("/api/events/ws")
     async def live(ws: WebSocket):

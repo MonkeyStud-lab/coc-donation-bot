@@ -22,14 +22,16 @@ class GoldPassOfferTests(TestCase):
         for name in ('hammer-jam.png','free-chest.png','skip-chest-confirm.png'):
             self.assertIsNone(gold_pass_offer_close_button(cv2.imread(str(ROOT/name))))
 
-    def test_fresh_proof_and_two_attempt_bound(self):
+    def test_fresh_proof_and_one_attempt_bound(self):
         nav=SimpleNamespace(capture=Mock(),input=Mock(),_stopping=lambda:False)
+        nav.capture.native_pair.return_value=True
         frame=self.frame();nav.capture.screenshot.return_value=frame
-        self.assertTrue(recover_home_announcement(nav,frame))
+        self.assertFalse(recover_home_announcement(nav,frame))
+        nav.input.tap.assert_not_called()
+        nav.capture.screenshot.return_value=frame.copy()
         self.assertTrue(recover_home_announcement(nav,frame))
         self.assertFalse(recover_home_announcement(nav,frame))
-        self.assertEqual(nav.input.tap.call_count,2)
-        nav.input.tap.assert_called_with(1620,121,jitter=0)
+        nav.input.tap.assert_called_once_with(1620,121,jitter=0)
         nav=SimpleNamespace(capture=Mock(),input=Mock(),_stopping=lambda:False)
         nav.capture.screenshot.return_value=frame*0
         self.assertFalse(recover_home_announcement(nav,frame));nav.input.tap.assert_not_called()
@@ -52,7 +54,8 @@ class GoldPassOfferTests(TestCase):
         frame = np.zeros((1048,1853,3), np.uint8)
         frame[54:983,197:1658] = cv2.imread(str(ROOT/'gold-pass-pick.jpg'))
         nav = SimpleNamespace(capture=Mock(), input=Mock(), _stopping=lambda: False)
-        nav.capture.screenshot.return_value = frame
+        nav.capture.native_pair.return_value = True
+        nav.capture.screenshot.return_value = frame.copy()
         self.assertTrue(recover_home_announcement(nav, frame))
         nav.input.tap.assert_called_once_with(1586,120,jitter=0)
         for x0,y0,x1,y1 in ((495,625,1360,765),(745,830,1110,950),(1520,55,1650,180)):

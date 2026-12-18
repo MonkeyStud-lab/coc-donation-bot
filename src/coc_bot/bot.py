@@ -24,6 +24,7 @@ from coc_bot.runtime.tracker import RuntimeTracker
 from coc_bot.runtime.verification import ActionNeedsReview, UpgradeNeedsReview
 from coc_bot.stop import interrupted_sleep
 from coc_bot.vision.matcher import TemplateMatcher
+from coc_bot.vision.popups import foreground
 from coc_bot.vision.screens import BotMode, ScreenClassifier, ScreenType, MODE_LABELS
 
 
@@ -1032,9 +1033,8 @@ class DonationBot:
         self.last_screen = screen.value
         global_chat = screen != ScreenType.DONATION_PANEL and self.navigator.classifier.is_global_chat(
             frame, allow_ocr=False)
-        from coc_bot.vision.notices import dimmed_home_popup
         if (screen in (ScreenType.CLAN_CHAT, ScreenType.DONATION_PANEL) and not global_chat
-                and not dimmed_home_popup(frame)):
+                and not foreground(frame, self.navigator.classifier).blocked):
             self._unknown_streak = 0
             return True
         if screen in (ScreenType.UNKNOWN, ScreenType.LOADING):
@@ -1060,6 +1060,8 @@ class DonationBot:
         ok = self.navigator.ensure_clan_chat(has_donate_request=self._has_donate_request)
         self.set_mode(BotMode.DONATE)
         if not ok:
+            if self.navigator.popup_review_required is True and not self.should_stop():
+                raise ActionNeedsReview('A popup still covers clan chat. Check the game before resuming.')
             logger.warning("Could not reopen clan chat")
         return ok
 
@@ -1073,6 +1075,9 @@ class DonationBot:
 
         # Re-capture after a possible reopen so Donate search uses a fresh frame.
         frame = self.capture.screenshot()
+        if foreground(frame, self.navigator.classifier).blocked:
+            self._set_state("scan_chat")
+            return False
         if require_empty and (not self.navigator.classifier._clan_chat_anchor_visible(frame)
                               or not self.chat_monitor.can_read_requests()):
             return False
@@ -1100,6 +1105,9 @@ class DonationBot:
             return False
 
         frame = self.capture.screenshot()
+        if foreground(frame, self.navigator.classifier).blocked:
+            self._set_state("scan_chat")
+            return False
         if require_empty and (not self.navigator.classifier._clan_chat_anchor_visible(frame)
                               or not self.chat_monitor.can_read_requests()):
             return False
@@ -1124,7 +1132,7 @@ class DonationBot:
         return True
 
     def _do_open_donation(self) -> None:
-        if not hasattr(self, "_pending_request"):
+        if getattr(self, "_pending_request", None) is None:
             self._set_state("scan_chat")
             return
         if self.config.dry_run:
@@ -1143,7 +1151,25 @@ class DonationBot:
         for attempt in range(2):
             if self._stop_requested:
                 return
-            self.chat_monitor.open_donation(self._pending_request)
+            # A notice can arrive after the request scan, including between
+            # open attempts. Never reuse a button from underneath a popup.
+            current = self.capture.screenshot()
+            if self.should_stop() or classifier.looks_like_blocking_popup(current):
+                self._pending_request = None
+                self._set_state("scan_chat")
+                return
+            request = self.chat_monitor.find_donate_request(current)
+            pending = self._pending_request
+            # The same position can now belong to another card. Use the
+            # current button and capacities only after matching its identity.
+            if (request is None or (request.card_header or request.signature) !=
+                    (pending.card_header or pending.signature)
+                    or not self._should_handle_request(request) or self.should_stop()):
+                self._pending_request = None
+                self._set_state("scan_chat")
+                return
+            self._pending_request = request
+            self.chat_monitor.open_donation(request)
             if classifier.wait_for_donation_panel(
                 self.capture,
                 timeout_seconds=self.config.donation_panel_wait_seconds,
@@ -1228,7 +1254,7 @@ class DonationBot:
         self._set_state("scan_chat")
 
     def _recover(self) -> None:
-        """Desync recovery: full screen scan first, then BACK only if safe, then reopen clan chat."""
+        """Recheck the foreground before using a known control or reopening chat."""
         logger.info("Running recovery sequence (full classify)")
         from coc_bot.vision import recorder
 
@@ -1275,8 +1301,7 @@ class DonationBot:
         screen = self.navigator.classify(frame, mode=BotMode.ANY)
         self.last_screen = screen.value
         logger.info("Recovery saw screen={}", screen.value)
-        from coc_bot.vision.notices import dimmed_home_popup
-        if dimmed_home_popup(frame):
+        if foreground(frame, self.navigator.classifier).blocked:
             # Chat recovery checks known controls, then re-verifies the account.
             # Do not BACK through an unknown modal or tap the shaded HUD.
             pass
@@ -1295,21 +1320,16 @@ class DonationBot:
             # ensure_clan_chat closes these using a verified X and fresh frames.
             # Do not send a generic BACK or assume the village is already ready.
             pass
-        elif self.navigator.classifier.find_reload_game_button(frame) is not None:
-            # Reload is the only action that clears Android's inactivity dialog.
-            if self.navigator._dismiss_popup(frame) is False:
-                return
-        elif screen not in (ScreenType.HOME, ScreenType.CLAN_CHAT, ScreenType.LOADING):
-            # Unknown overlay/popup — BACK is the generic dismiss.
-            self.nav_input.back()
-            if interrupted_sleep(0.5, self.should_stop):
-                return
+        # Unknown screens get a fresh observation in ensure_clan_chat. Back
+        # is never a generic dismissal for an unidentified foreground.
         if self._stop_requested:
             return
         self.set_mode(BotMode.DONATE)
         chat_ready = self.navigator.ensure_clan_chat(has_donate_request=self._has_donate_request)
         if chat_ready:
             self.game_state.transition(GameState.CLAN_CHAT, reason="recovery done")
+        elif self.navigator.popup_review_required is True and not self.should_stop():
+            raise ActionNeedsReview('A popup still covers clan chat. Check the game before resuming.')
         else:
             logger.warning("Recovery has not confirmed clan chat")
         self._set_state("scan_chat")

@@ -13,6 +13,7 @@ from collections import OrderedDict
 from loguru import logger
 import cv2
 import numpy as np
+from coc_bot.vision.popups import foreground, fresh_pair
 from coc_bot.accounts.store import tag
 from coc_bot.upgrades.vision import text, crop
 from coc_bot.stop import interrupted_sleep
@@ -235,6 +236,10 @@ class SwitchNotReady(ValueError):
     """The selected village has not reached a verifiable screen."""
 
 
+class PopupBlocked(SwitchNotReady):
+    """Keep the saved switch, but do not retry an exhausted popup."""
+
+
 class TagConflict(SwitchNotReady):
     """Profile was stable but Settings could not corroborate it."""
 
@@ -257,6 +262,8 @@ def saved_switch(nav, store, *, resume=False):
     if not resume:
         try:
             return nav.switch(target)
+        except PopupBlocked:
+            raise
         except SwitchNotReady as exc:
             logger.warning('Account switch interrupted: {}; checking the loaded village', exc)
     nav.check()
@@ -339,23 +346,34 @@ class AccountNavigator:
                     return False
         return True
 
-    def recover_home_popup(self, frame):
+    def recover_home_popup(self, frame, view=None):
         """An opaque village prompt may justify a restart, never a guessed identity."""
         from coc_bot.accounts.startup import idle_for_restart
         from coc_bot.progression.home import stalled_home_popup
         from coc_bot.vision.notices import dimmed_home_popup
         profiles = getattr(self, 'switch_profiles', None)
-        if not (profiles or self.allow_popup_restart) or not dimmed_home_popup(frame):
+        view = view or foreground(frame, self.session.navigator.classifier)
+        if not view.blocked:
             return False
-        if self._popup_relaunched:
-            raise SwitchNotReady('Village popup persisted after reload. Account verification is pending.')
+        if (self._popup_relaunched or not (profiles or self.allow_popup_restart)
+                or view.kind != 'uncertain' or not dimmed_home_popup(frame)):
+            from coc_bot.progression.home import report_popup
+            report_popup(self.session.navigator, frame, 'persistent' if self._popup_relaunched else 'ambiguous')
+            raise PopupBlocked('A popup still covers the village. Account verification is pending.')
         self.check()
         if interrupted_sleep(4, self.stop):
             self.check()
-        if not stalled_home_popup(frame, self.frame(), self.session.navigator.classifier, self.stop):
-            return True  # Reobserve instead of using the old frame for navigation.
+        fresh = self.frame()
+        classifier = self.session.navigator.classifier
+        if foreground(fresh, classifier) != view:
+            return True  # The new foreground gets its own decision.
+        if not fresh_pair(self.session.capture, frame, fresh):
+            raise PopupBlocked('Two independent village captures are required before a restart.')
+        if not stalled_home_popup(frame, fresh, classifier, self.stop):
+            self.check()
+            raise PopupBlocked('The popup or battle state changed. No restart was sent.')
         if self.session.config.dry_run or not self.switch_restart_safe():
-            raise SwitchNotReady('An unfinished action or practice mode blocks popup recovery')
+            raise PopupBlocked('An unfinished action or practice mode blocks popup recovery')
         if profiles:
             store, ids = profiles
             current = store.load()
@@ -364,7 +382,7 @@ class AccountNavigator:
                     or ids != (intent.get('previous'), intent.get('target'))):
                 raise ValueError('Saved switch changed during popup recovery')
         elif not idle_for_restart(self.session.config):
-            raise SwitchNotReady('An unfinished action blocks popup recovery')
+            raise PopupBlocked('An unfinished action blocks popup recovery')
         self.check()
         self._popup_relaunched = True
         logger.warning('Unknown popup over the village — relaunching Clash once before identity verification')
@@ -451,7 +469,9 @@ class AccountNavigator:
         started=time.monotonic();unknown=0
         for _ in range(200):
             if time.monotonic()-started>360:raise SwitchNotReady('Account notices did not finish; verification remains pending')
-            if recover_home_overlay(nav,frame):unknown=0
+            view = foreground(frame, nav.classifier)
+            if recover_home_overlay(nav,frame,view=view):unknown=0
+            elif self.recover_home_popup(frame, view):unknown=0
             elif self.waiting_for_switch(frame):unknown=0
             elif reward_reveal_visible(frame):unknown=0  # Native reward animation; no input.
             elif stalled_season_bank_visible(frame):
@@ -478,7 +498,6 @@ class AccountNavigator:
                     raise ValueError('Upgrade sidebar did not settle before account recovery')
                 self.tap((round(frame.shape[1]*.984),round(frame.shape[0]*.032)))
                 sidebar_closed=True
-            elif self.recover_home_popup(frame):unknown=0
             elif ((find(frame,'my_profile',(.1,.02,.24,.13)) and find(frame,'menu_close',(.84,.02,.91,.14)))
                   or find(frame,'switch_heading',(.71,.30,1,.48)) or home_build_control_visible(frame)
                   or nav.classifier._clan_chat_anchor_visible(frame) or army_editor_close_button(frame,self.stop)
@@ -523,9 +542,12 @@ class AccountNavigator:
         # previous panel briefly. Wait for the same existing home anchors; do
         # not relax them or tap the avatar through an unverified transition.
         for _ in range(20):
-            if home_build_control_visible(frame) and nav.classifier._open_chat_icon_visible(frame):break
+            if (not foreground(frame, nav.classifier).blocked and home_build_control_visible(frame)
+                    and nav.classifier._open_chat_icon_visible(frame)):break
             if interrupted_sleep(.3,self.stop):self.check()
             frame=self.frame()
+        if foreground(frame, nav.classifier).blocked:
+            raise SwitchNotReady('A popup covered Home during account verification')
         if not home_build_control_visible(frame) or not nav.classifier._open_chat_icon_visible(frame):
             if (allow_drawer_restart and drawer is not None
                     and direct_match_button(frame,stop_check=self.stop) == drawer):
@@ -703,8 +725,9 @@ class AccountNavigator:
         while time.monotonic() < deadline:
             frame = self.frame()
             from coc_bot.progression.home import recover_home_overlay
-            if (recover_home_overlay(self.session.navigator,frame) or self.waiting_for_switch(frame)
-                    or self.recover_home_popup(frame)):
+            view = foreground(frame, self.session.navigator.classifier)
+            if (recover_home_overlay(self.session.navigator,frame,view=view)
+                    or self.recover_home_popup(frame, view) or self.waiting_for_switch(frame)):
                 if interrupted_sleep(.5,self.stop):self.check()
                 continue
             from coc_bot.vision.battle_menu import home_build_control_visible
@@ -864,8 +887,9 @@ def verify_session(session, stop=lambda: False):
         frame=session.capture.screenshot()
         if stop():raise ValueError('Account operation stopped during handoff confirmation')
         from coc_bot.vision.battle_menu import home_build_control_visible
-        if ((home_build_control_visible(frame) and session.navigator.classifier._open_chat_icon_visible(frame))
-            or session.navigator.classifier._clan_chat_anchor_visible(frame)):
+        if not foreground(frame, session.navigator.classifier).blocked and (
+                (home_build_control_visible(frame) and session.navigator.classifier._open_chat_icon_visible(frame))
+                or session.navigator.classifier._clan_chat_anchor_visible(frame)):
             logger.info('Account handoff: reusing fresh same-lease identity proof after a current village check')
             return
         logger.info('Account handoff screen changed; repeating full identity verification')

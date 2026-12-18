@@ -14,9 +14,8 @@ def connection_retry_button(frame):
     if not isinstance(frame,np.ndarray) or frame.ndim!=3:return None
     h,w=frame.shape[:2]
     if not 1.5<=w/h<=2.1:return None
-    canvas=cv2.resize(frame,(1853,1048))
-    gray=cv2.cvtColor(canvas,cv2.COLOR_BGR2GRAY)
-    region=gray[350:660,400:1460]
+    canvas = frame if (w, h) == (1853, 1048) else cv2.resize(frame, (1853, 1048))
+    region = cv2.cvtColor(canvas[350:660, 400:1460], cv2.COLOR_BGR2GRAY)
     for prefix in ('','compact_'):
         point=_find_action(canvas,region,prefix)
         if point is not None:
@@ -25,10 +24,21 @@ def connection_retry_button(frame):
 
 
 def _find_action(canvas,region,prefix):
+    # Reject ordinary frames cheaply. A title must leave room for two more
+    # rows, and its left edge must be within 12 px of the longer message.
+    # Retain the full-region checks below, including competing higher matches.
+    title, message, retry = (_anchor(prefix + key) for key in ('title', 'message', 'retry'))
+    if title is None or message is None or retry is None:
+        return None
+    height = region.shape[0] - message.shape[0] - retry.shape[0] - 8 - 35
+    width = region.shape[1] - message.shape[1] + 12 + title.shape[1]
+    if height < title.shape[0] or width < title.shape[1]:
+        return None
+    possible = cv2.matchTemplate(region[:height, :width], title, cv2.TM_CCOEFF_NORMED)
+    if cv2.minMaxLoc(possible)[1] < .92:
+        return None
     matches=[]
-    for name in ('title','message','retry'):
-        template=_anchor(prefix+name)
-        if template is None:return None
+    for template in (title, message, retry):
         _,score,_,point=cv2.minMaxLoc(cv2.matchTemplate(region,template,cv2.TM_CCOEFF_NORMED))
         if score<.94:return None
         matches.append((400+point[0],350+point[1],template.shape[1],template.shape[0]))
@@ -44,6 +54,7 @@ def recover_connection_error(nav,frame):
     """Three independently verified retries per two minutes; Stop always wins."""
     import time
     from loguru import logger
+    from coc_bot.vision.popups import foreground, fresh_pair
     point=connection_retry_button(frame)
     if point is None or nav._stopping():return False
     now=time.monotonic()
@@ -52,7 +63,12 @@ def recover_connection_error(nav,frame):
     # Recognized but cooling down: consume this frame so no fallback chat or
     # corner tap can target the underlying loading screen.
     if len(retries)>=3 or retries and now-retries[-1]<10:return True
-    if connection_retry_button(nav.capture.screenshot())!=point or nav._stopping():return False
+    fresh = nav.capture.screenshot()
+    if nav._stopping() or not fresh_pair(nav.capture, frame, fresh):
+        return False
+    current = foreground(fresh, getattr(nav, 'classifier', None))
+    if current.kind != 'connection' or current.point != point or nav._stopping():
+        return False
     logger.warning('Clash connection error — retrying game connection ({}/3)',len(retries)+1)
     nav.input.tap(*point,jitter=0)
     retries.append(now)

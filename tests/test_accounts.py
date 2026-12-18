@@ -264,7 +264,7 @@ class AccountsTests(TestCase):
         nav=AccountNavigator.__new__(AccountNavigator)
         nav.stop=lambda:False;nav.session=Mock();nav.frame=Mock();nav.button=Mock()
         order=[]
-        def overlay(*args):order.append('overlay');return len(order)==1
+        def overlay(*args, view=None):order.append('overlay');return len(order)==1
         def find(*args):order.append('anchor');return None if args[1]=='switch_heading' else (1,1)
         with patch('coc_bot.progression.home.recover_home_overlay',side_effect=overlay),\
              patch('coc_bot.accounts.navigation.find',side_effect=find),\

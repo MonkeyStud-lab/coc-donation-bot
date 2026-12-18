@@ -14,6 +14,7 @@ from coc_bot.auxiliary_recovery import AuxiliaryRecovery
 from coc_bot.donation.navigator import Navigator
 from coc_bot.stop import interrupted_sleep
 from coc_bot.vision.matcher import TemplateMatcher
+from coc_bot.vision.popups import foreground
 from coc_bot.vision.screens import BotMode, ScreenClassifier, ScreenType
 from coc_bot.vision.battle_completion import BattleCompletionDetector
 
@@ -130,7 +131,7 @@ class AttackNavigator:
                     logger.info("leave_chat_for_home: stop requested — aborting")
                     return False
                 frame = self.capture.screenshot()
-                if self.classifier.find_reload_game_button(frame) is not None:
+                if foreground(frame, self.classifier).blocked:
                     if self.donation_nav is None or self.donation_nav._dismiss_popup(frame) is False:
                         return False
                     if self._sleep(1.0):
@@ -165,7 +166,8 @@ class AttackNavigator:
                     # probably still covers it. Nudge a few times before trusting HOME.
                     self._nudge_clear_home_overlays(frame)
                     home_nudges += 1
-                    if self.attack_button_visible(self.capture.screenshot()):
+                    check = self.capture.screenshot()
+                    if not foreground(check, self.classifier).blocked and self.attack_button_visible(check):
                         return True
                     if home_nudges >= 3:
                         logger.warning(
@@ -207,13 +209,12 @@ class AttackNavigator:
                     if self._sleep(1.5):
                         return False
                     continue
-                # Unknown — do not blindly toggle chat (that can open it over Attack!).
-                self._nudge_clear_home_overlays(frame)
+                # A transition or an unidentified panel cannot authorize a tap.
                 if self._sleep(0.5):
                     return False
             logger.warning("Could not reach home before attack")
             frame = self.capture.screenshot()
-            if self.classifier._clan_chat_anchor_visible(frame):
+            if foreground(frame, self.classifier).blocked or self.classifier._clan_chat_anchor_visible(frame):
                 return False
             return self.attack_button_visible(frame) or (
                 self.classify(frame, mode=BotMode.HOME) == ScreenType.HOME
@@ -223,6 +224,8 @@ class AttackNavigator:
 
     def _nudge_clear_home_overlays(self, frame: np.ndarray) -> None:
         """Tap empty village space so shop/info cards do not cover the Attack button."""
+        if self._stopping() or self.classifier.looks_like_blocking_popup(frame):
+            return
         h, w = frame.shape[:2]
         self.input.tap(int(w * 0.50), int(h * 0.28), jitter=2)
         self._sleep(0.35)
@@ -402,6 +405,8 @@ class AttackNavigator:
             check = self.capture.screenshot()
             cv2.imwrite(str(debug_dir / "attack_post_tap.png"), check)
 
+            if foreground(check, self.classifier).blocked:
+                return False
             if self._attack_menu_open(check, had_attack_chip=had_chip):
                 logger.info("Attack menu opened after tap at ({}, {})", x, y)
                 # Only remember this point when the menu is *positively* identified.
@@ -416,6 +421,8 @@ class AttackNavigator:
             if self.attack_button_visible(check):
                 self._nudge_clear_home_overlays(check)
                 frame = self.capture.screenshot()
+                if foreground(frame, self.classifier).blocked:
+                    return False
                 had_chip = self.attack_button_visible(frame)
                 continue
 
@@ -432,13 +439,15 @@ class AttackNavigator:
 
     def _close_confirmed_chat(self, frame):
         """Return a fresh frame only after the calibrated drawer anchor clears."""
+        if foreground(frame, self.classifier).blocked:
+            return None
         if self.donation_nav is None or not self.classifier._clan_chat_anchor_visible(frame):
             return frame
         self.donation_nav.close_clan_chat(frame)
         if self._sleep(.8):
             return None
         fresh=self.capture.screenshot()
-        if self.classifier._clan_chat_anchor_visible(fresh):
+        if foreground(fresh, self.classifier).blocked or self.classifier._clan_chat_anchor_visible(fresh):
             logger.warning('Clan chat still covers Attack — refusing candidate taps')
             return None
         return fresh
@@ -448,6 +457,8 @@ class AttackNavigator:
         if self._stopping():
             return False
         frame = self.capture.screenshot()
+        if foreground(frame, self.classifier).blocked:
+            return False
         direct = self.classifier.find_direct_match_button(frame)
         if direct is not None:
             logger.info("Unranked Find a Match — opening army confirmation")
@@ -465,6 +476,8 @@ class AttackNavigator:
             return True
         if self.config.tap_points.get("find_match") or self.config.templates.get("find_match"):
             frame = self.capture.screenshot()
+            if foreground(frame, self.classifier).blocked:
+                return False
             self._tap_named("find_match", frame)
             if self._sleep(1.0):
                 return False
@@ -477,8 +490,9 @@ class AttackNavigator:
     def wait_for_battle(self, timeout: float | None = None) -> bool:
         from coc_bot.attack.search_gold import collect_search_gold, gold_shortfall_close
         from coc_bot.vision.opponent_search import search_return_button
-        from coc_bot.vision.connection_dialog import connection_retry_button
         from coc_bot.vision.battle_menu import army_confirmation_button, home_build_control_visible
+        from coc_bot.vision.notices import panel_stamp, same_panel
+        from coc_bot.vision.popups import fresh_pair
 
         self.match_failure_reason = None
         timeout = timeout if timeout is not None else float(self.config.farm_match_timeout_seconds)
@@ -494,17 +508,23 @@ class AttackNavigator:
                 logger.info("wait_for_battle: stop requested — aborting")
                 return False
             frame = self.capture.screenshot()
-            if search_return_button(frame) is not None:
+            view = foreground(frame, self.classifier)
+            if view.kind == 'connection':
+                self.match_failure_reason = 'Connection lost while searching for an opponent'
+                self._save_matchmaking_frame(frame, 'connection-lost')
+                return False
+            if view.kind == 'reload':
+                self._save_matchmaking_frame(frame, 'reload')
+                if self.donation_nav is not None:
+                    self.donation_nav._dismiss_popup(frame)
+                return False
+            if not view.blocked and search_return_button(frame) is not None:
                 last_screen = 'matchmaking'
                 home_frames = 0
                 if self._sleep(.6):
                     return False
                 continue
-            if connection_retry_button(frame) is not None:
-                self.match_failure_reason = 'Connection lost while searching for an opponent'
-                self._save_matchmaking_frame(frame, 'connection-lost')
-                return False
-            army_button = army_confirmation_button(frame, stop_check=self.stop_check)
+            army_button = None if view.blocked else army_confirmation_button(frame, stop_check=self.stop_check)
             if self._stopping():
                 return False
             if army_button is not None:
@@ -519,21 +539,20 @@ class AttackNavigator:
                 continue
             screen = self.classify(frame, mode=BotMode.ATTACK)
             last_screen = screen.value
-            if self.classifier.find_reload_game_button(frame) is not None:
-                self._save_matchmaking_frame(frame, 'reload')
-                if self.donation_nav is not None:
-                    self.donation_nav._dismiss_popup(frame)
-                # A disconnected matchmaking attempt is not a deployable opponent.
-                return False
-            if self.battlefield_ready(frame):
+            if not view.blocked and self.battlefield_ready(frame):
                 logger.info("Battlefield verified: independent combat controls visible (screen={})", screen.value)
                 return True
-            gold_close = gold_shortfall_close(frame) if screen == ScreenType.POPUP else None
+            fee_candidate = (view.kind == 'clear' or view.kind == 'uncertain' and not view.name
+                             or view.name == 'single_action')
+            gold_close = gold_shortfall_close(frame) if screen == ScreenType.POPUP and fee_candidate else None
             if gold_close is not None:
                 self._save_matchmaking_frame(frame, 'gold-shortfall')
                 self.match_failure_reason = 'Not enough gold for matchmaking; gem offer skipped'
+                stamp = panel_stamp(frame)
                 fresh = self.capture.screenshot()
-                if gold_shortfall_close(fresh) != gold_close or self._stopping():
+                if (not fresh_pair(self.capture, frame, fresh) or foreground(fresh, self.classifier) != view
+                        or not same_panel(stamp, fresh) or gold_shortfall_close(fresh) != gold_close
+                        or self._stopping()):
                     return False
                 self.input.tap(*gold_close, jitter=0)
                 logger.info('Matchmaking gold shortfall — closed gem offer')
@@ -543,6 +562,12 @@ class AttackNavigator:
                     logger.warning('Matchmaking blocked: no verified Gold Mine gain')
                     return False
                 logger.info('Matchmaking gold collected — retrying once')
+            elif view.blocked:
+                if self.donation_nav is None or self.donation_nav._dismiss_popup(frame) is False:
+                    return False
+                if self._sleep(.6):
+                    return False
+                continue
             # The Attack chip alone can false-match the battlefield. Only two
             # consecutive village frames with the independent Build control
             # permit restarting a search that has returned to Home.
@@ -604,7 +629,7 @@ class AttackNavigator:
         logger.warning("Matchmaking timed out after {}s (last_screen={})", timeout, last_screen)
         # Final peek — opponent may have loaded on the last tick.
         frame = self.capture.screenshot()
-        if self.classifier.find_reload_game_button(frame) is not None:
+        if foreground(frame, self.classifier).blocked:
             return False
         if not self._stopping() and self.battlefield_ready(frame):
             logger.info("Battle field ready on final check")
@@ -657,11 +682,19 @@ class AttackNavigator:
                                          stop_check=self.stop_check)
             if self._stopping():
                 return ScreenType.UNKNOWN
-            if frame is not None and self.classifier.find_reload_game_button(frame) is not None:
+            view = foreground(frame, self.classifier)
+            if view.kind == 'reload':
                 if self.donation_nav is not None:
                     self.donation_nav._dismiss_popup(frame)
                 self.last_battle_end_reason = "inactivity_disconnect"
                 return ScreenType.POPUP
+            if view.blocked:
+                # A transient overlay breaks both confirmation sequences. Let
+                # the battle run without pressing a control underneath it.
+                previous = star_target = None
+                if self._sleep(1.0):
+                    return ScreenType.UNKNOWN
+                continue
             target = self.battle_completion.detect(frame) if frame is not None else None
             reason = self.battle_completion.last_reason if frame is not None else "capture_unavailable"
             logger.debug("Battle end observation: {}", reason)
@@ -712,10 +745,14 @@ class AttackNavigator:
         frame = self.capture.screenshot()
         if self._stopping():
             return ScreenType.UNKNOWN
-        if self.classifier.find_reload_game_button(frame) is not None:
+        if foreground(frame, self.classifier).kind == 'reload':
             if self.donation_nav is not None:
                 self.donation_nav._dismiss_popup(frame)
             self.last_battle_end_reason = "inactivity_disconnect"
+            return ScreenType.POPUP
+        if self.classifier.looks_like_blocking_popup(frame):
+            # Return-home navigation will inspect the foreground on a new frame.
+            self.last_battle_end_reason = "popup_obstructed"
             return ScreenType.POPUP
         self.last_battle_end_reason = "timer_fallback"
         self._save_battle_end_frame(frame, "fallback")
@@ -736,7 +773,9 @@ class AttackNavigator:
             logger.debug("Could not save battle-end diagnostic frame")
 
     def _tap_return_home_coords(self, frame: np.ndarray) -> bool:
-        """Always tap calibrated return_home (or lower-center fallback). No vision."""
+        """Use the legacy timer fallback only on an unobstructed frame."""
+        if self.classifier.looks_like_blocking_popup(frame) or self._stopping():
+            return False
         point = self._scaled_point("return_home", frame)
         if point:
             logger.info("Tap return_home at ({}, {})", point[0], point[1])
@@ -750,14 +789,16 @@ class AttackNavigator:
 
     def _return_overlay(self, frame):
         """Handle known Home notices before using any controls visible behind them."""
-        from coc_bot.progression.home import recover_home_announcement, recover_home_bonus
-        from coc_bot.vision.notices import dimmed_home_popup
+        from coc_bot.progression.home import recover_home_bonus, recover_home_overlay
         nav = self.donation_nav
-        if nav is not None and (recover_home_announcement(nav, frame) or recover_home_bonus(nav, frame)):
-            return "handled"
-        if dimmed_home_popup(frame):
+        view = foreground(frame, self.classifier)
+        if view.blocked:
+            if nav is not None and recover_home_overlay(nav, frame, view=view):
+                return "handled"
             logger.warning("Village covered by a popup — deferring to saved attack recovery")
             return "blocked"
+        if nav is not None and recover_home_bonus(nav, frame):
+            return "handled"
         return None
 
     def return_home_from_attack(self) -> bool:
@@ -788,13 +829,6 @@ class AttackNavigator:
             if reward is not None:
                 logger.info("Resource reward verified — tapping Continue at {}", reward)
                 self.input.tap(*reward, jitter=0)
-                if self._sleep(1.0):
-                    return False
-                continue
-
-            if self.classifier.find_reload_game_button(frame) is not None:
-                if self.donation_nav is None or self.donation_nav._dismiss_popup(frame) is False:
-                    return False
                 if self._sleep(1.0):
                     return False
                 continue
@@ -882,6 +916,8 @@ class AttackNavigator:
                 logger.warning('Return Home control is unverified (screen={}); no recovery tap sent',screen.value)
                 return False
             fresh=self.capture.screenshot()
+            if self._stopping() or foreground(fresh, self.classifier).blocked:
+                return False
             second=self.battle_completion.detect(fresh)
             if (self._stopping() or second is None or fresh.shape!=frame.shape
                 or max(abs(a-b) for a,b in zip(target,second))>max(frame.shape[:2])*.01):
@@ -927,12 +963,12 @@ class AttackNavigator:
 
         Returns: confirmed | failed | stopped | blocked
         """
+        from coc_bot.progression.home import destination_confirmed, ensure_home
         if not getattr(self.config, 'donation_enabled', True) and self.donation_nav is not None:
-            from coc_bot.progression.home import ensure_home
             return 'confirmed' if ensure_home(self.donation_nav, timeout) else ('stopped' if self._stopping() else 'unknown')
         if self.donation_nav is None:
             frame = self.capture.screenshot()
-            if self.classifier.auxiliary_page(frame) is not None:
+            if foreground(frame, self.classifier).blocked or self.classifier.auxiliary_page(frame) is not None:
                 return "failed"
             if self._attack_chip_on_home(frame) or self._village_home_anchors_visible(frame):
                 logger.info("Leave confirm (no donation nav) — Attack!/village anchors")
@@ -966,13 +1002,6 @@ class AttackNavigator:
                     return "stopped"
                 continue
 
-            if self.classifier.find_reload_game_button(frame) is not None:
-                if self.donation_nav._dismiss_popup(frame) is False:
-                    return "stopped" if self._stopping() else "failed"
-                if self._sleep(1.0):
-                    return "stopped"
-                continue
-
             if self.classifier.auxiliary_page(frame) is not None:
                 if not auxiliary_recovery.close(frame):
                     return "stopped" if self._stopping() else "failed"
@@ -981,6 +1010,7 @@ class AttackNavigator:
                 continue
 
             if self.classifier._clan_chat_anchor_visible(frame):  # noqa: SLF001
+                destination_confirmed(self.donation_nav)
                 logger.info("Leave confirmed — clan chat is open")
                 return "confirmed"
 
@@ -994,6 +1024,7 @@ class AttackNavigator:
                 continue
 
             if screen == ScreenType.CLAN_CHAT:
+                destination_confirmed(self.donation_nav)
                 logger.info("Leave confirmed — clan chat is open")
                 return "confirmed"
 

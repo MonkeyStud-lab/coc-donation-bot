@@ -31,16 +31,17 @@ class HammerJamTests(TestCase):
 
     def test_fresh_frame_stop_and_repeat_limit(self):
         nav=SimpleNamespace(_stopping=Mock(return_value=False),capture=Mock(),input=Mock())
+        nav.capture.native_pair.return_value=True
         nav.capture.screenshot.return_value=self.frame()
         self.assertTrue(recover_home_announcement(nav,self.frame()))
-        self.assertTrue(recover_home_announcement(nav,self.frame()))
         self.assertFalse(recover_home_announcement(nav,self.frame()))
-        self.assertEqual(nav.input.tap.call_count,2)
-        nav._hammer_jam_taps=0;nav._stopping.return_value=True
+        self.assertEqual(nav.input.tap.call_count,1)
+        nav._closed_announcements.clear()
+        nav._stopping.return_value=True
         self.assertFalse(recover_home_announcement(nav,self.frame()))
         nav._stopping.return_value=False;nav.capture.screenshot.return_value=self.frame()*0
         self.assertFalse(recover_home_announcement(nav,self.frame()))
-        self.assertEqual(nav.input.tap.call_count,2)
+        self.assertEqual(nav.input.tap.call_count,1)
 
 
 class MassMommasTests(TestCase):
@@ -54,6 +55,7 @@ class MassMommasTests(TestCase):
         self.assertEqual(mass_mommas_close_button(frame), (1597, 116))
         dimmed = (frame * .4).astype(np.uint8)
         nav = SimpleNamespace(_stopping=Mock(return_value=False), capture=Mock(), input=Mock())
+        nav.capture.native_pair.return_value = True
         nav.capture.screenshot.return_value = dimmed
         self.assertFalse(recover_home_announcement(nav, frame))
         nav.input.tap.assert_not_called()

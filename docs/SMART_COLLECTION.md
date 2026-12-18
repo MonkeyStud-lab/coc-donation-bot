@@ -43,6 +43,47 @@ An existing reviewed `data/labelstudio/review/curated/tasks_curated_screens_v2.j
 dataset is also used for duplicate comparison when its source images are present.
 This seed is optional; original files and annotations are never modified.
 
+## Review unfamiliar popups
+
+Open **Library → Popup review** on a phone or computer. **Pending** shows
+saved incidents across the registered profiles, newest first. Each entry
+identifies the profile, time, reason for review and repeat count. **Refresh
+library** reloads the queue. Collection settings stay unchanged.
+
+1. Inspect the foreground panel. Use **Zoom in** and pan to see small controls.
+2. Tap a visible close X or select **Use suggested X** if the dashed ring is
+   correct. With a keyboard, focus the image and use the arrows to adjust
+   the marker. Hold Shift for ten-pixel steps.
+3. Choose **No safe close** if the X is obscured, the controls conflict, or
+   you cannot tell which panel is on top. Then select **Save label**.
+4. Correct a label under **Reviewed**. If another reviewer changed it,
+   refresh the queue before editing again.
+
+Labels stay with the original profile and exact PNG. Saving a label never
+sends input, changes the active account, resumes a paused worker or trains
+a model. The review page uses saved images only. Local records live under
+`data/collection/popup-review/` and `data/collection/popup-labels/` in each
+profile. Treat them and the associated screenshots as private.
+
+OpenCV proposes close locations on archived panels. Tesseract, when available,
+checks the action area or shortfall header for prices, currencies and action labels. Only the warning
+category is saved. A missing warning gives no permission to act. Near-duplicate
+incidents share the first screenshot and a repeat count. A change in the X
+or action area creates a separate case.
+
+During play the bot prioritizes the foreground dialog over village and chat
+controls. It can close a known announcement once after two independent native
+captures agree on the event, artwork and bright X. A new popup needs its own
+check. An unrecognized X never authorizes a close. A stationary obstruction
+over a verified idle village can allow one guarded game reload. The bot
+still has to verify the destination. A conflicting confirmation or persistent
+obstruction pauses recovery with outstanding work preserved. A detected Android
+permission prompt is excluded from Popup review. A suspected gem offer blocks
+generic restarts. Existing transaction and matchmaking handlers still require
+their own proof before acting.
+
+## Collection behavior
+
 The first screen classification is stored as a *hint*, not a verified label.
 Screens captured without a classification inherit the previous hint and are
 explicitly marked `screen_inherited`. Action metadata records what was issued;
@@ -56,6 +97,14 @@ examples of each screen per day, and 10 distinct failure windows per day. At mos
 useful cases. A 2% random sample tags some distinct ordinary examples as routine.
 Incident context can exceed the per-screen limit, but not the total daily limit.
 The daily count survives restarts. Quotas reset at midnight UTC.
+
+Popup reviews use the same daily image and incident budgets. Up to 1% of
+the configured space, capped at 16 MiB, is reserved for popup screenshots.
+This reserve cannot reclaim space from a full archive. Check the profile
+warnings on **Popup review** and the last report in `status.json`. Collection
+never increases a limit or discards older screenshots to make room. During
+startup and account changes, collection requires an opted-in profile and
+evidence of a dimmed village. Some interruptions may therefore have no image.
 
 ```bash
 python -m coc_bot.main --collect-smart --collection-daily-limit 100 --collection-storage-gb 2
@@ -118,6 +167,30 @@ accuracy separately for each screen type. Model updates remain a separate,
 explicit task.
 
 ## Developer checks
+
+With the project environment active, run
+`python -m unittest discover -s tests -p "test_*popup*.py"`. These tests
+use saved or constructed screens and simulated input. They cover hidden
+controls, changed artwork at the same X, repeated captures, independent
+stacked announcements, conflicting confirmations, stale labels and quotas.
+The small event tests withhold each event's own close artwork and disable
+known title matching. Before considering autonomous unfamiliar closes, also
+hold out entire events and recording sessions. Track missed panels, wrong
+inputs, unnecessary pauses and time to a verified destination separately.
+
+Run `python scripts/verify_popup_review.py data/collection` against a local
+copy of one profile's archive. The check reads the latest saved labels and
+verifies each image hash. It disables known announcement matches. Pass
+`--withhold hammer_jam_close` to also omit that event's X reference. Repeat
+the flag for other templates used by the event. Keep complete recording
+sessions separate when comparing variants.
+
+The report counts distinct labeled images. It lists any suggested X on
+**No safe close** images, counts missed foregrounds and missing suggestions,
+and measures point error at a standard width of 1,853 pixels. Inspection
+time covers only the offline detectors. The command exits unsuccessfully
+for unsafe proposals, unreadable labels or images, or no reviewed images.
+These comparisons cannot prove safe input or measure live recovery time.
 
 Run `python scripts/verify_smart_collection.py`. These offline checks cover
 cross-session duplicates, reviewed-seed comparison, failure context, persistent

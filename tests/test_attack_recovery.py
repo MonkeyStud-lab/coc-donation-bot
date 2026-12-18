@@ -132,6 +132,7 @@ class RecoveryTests(TestCase):
         self.session = SimpleNamespace(config=self.config, client=SimpleNamespace(stop_check=lambda:False),
             attack_nav=self.nav, input=Mock(), capture=Mock(), _sleep=Mock())
         self.session.capture.screenshot.return_value = self.frame
+        self.session.capture.native_pair.return_value = True
         self.clock = 0.
         def sleep(seconds): self.clock += seconds
         self.session._sleep.side_effect = sleep
@@ -307,7 +308,8 @@ class RecoveryTests(TestCase):
 
     def test_inactivity_reload_does_not_spend_exhausted_unknown_budget_while_loading(self):
         self.checkpoint.update('returning_home', attempts=3)
-        self.nav.classifier.find_reload_game_button.side_effect = [(200,300),(200,300),None,None]
+        self.session.capture.screenshot.side_effect = lambda: self.frame.copy()
+        self.nav.classifier.find_reload_game_button.side_effect = [(200,300),(200,300),None,None,None]
         self.nav.donation_nav._dismiss_popup.return_value = True
         self.mocks[2].side_effect = [False,True]
         self.nav.classifier._clan_chat_anchor_visible.side_effect = [False,False,True]
@@ -328,7 +330,7 @@ class RecoveryTests(TestCase):
         self.assertIsNotNone(okay)
         self.assertIsNone(_return_notice((store * .4).astype(np.uint8)))
         self.checkpoint.update('returning_home', attempts=3, reload_sent=True)
-        self.session.capture.screenshot.side_effect = [store, store, defense, defense, self.frame, self.frame]
+        self.session.capture.screenshot.side_effect = [store, store.copy(), defense, defense.copy(), self.frame, self.frame]
         self.mocks[2].return_value = True
         self.nav.classifier._clan_chat_anchor_visible.side_effect = [False, True]
         with patch('coc_bot.accounts.navigation.verify_session') as verify:
@@ -339,10 +341,80 @@ class RecoveryTests(TestCase):
         self.session.input.back.assert_not_called()
         self.assertFalse(self.checkpoint.path.exists())
 
-    def test_stuck_store_notice_can_relaunch_only_once(self):
+    def test_changing_store_notice_never_confirms_the_same_x_or_retries(self):
+        from test_home_popup_recovery import cosmetics, pick_rewards
+        one, two = cosmetics(), pick_rewards()
+        self.checkpoint.update('returning_home')
+        with patch('coc_bot.adb.app.AppController') as app:
+            for other in (two, one):
+                self.session.capture.screenshot.side_effect = [one, other]
+                with self.assertRaisesRegex(RecoveryRequired, 'could not be verified'):
+                    recover_attack(self.session, tracker=self.tracker)
+            app.assert_not_called()
+        self.assertNotIn('notice_taps', self.checkpoint.load())
+        self.session.input.tap.assert_not_called()
+        self.tracker.mark_farm_success.assert_not_called()
+
+    def test_announcement_is_reserved_before_input_and_cannot_repeat_after_restart(self):
+        from test_home_popup_recovery import cosmetics
+        image = cosmetics()
+        self.checkpoint.update('returning_home')
+        self.session.capture.screenshot.side_effect = image.copy
+        def reserved(*args, **kwargs):
+            self.assertEqual(self.checkpoint.load()['closed_announcements'], ['complete_set'])
+        self.session.input.tap.side_effect = reserved
+        with patch('coc_bot.adb.app.AppController') as app:
+            for _ in range(2):
+                self.nav.donation_nav = Mock()  # A new worker loses its in-memory notice history.
+                with self.assertRaisesRegex(RecoveryRequired, 'persisted'):
+                    recover_attack(self.session, tracker=self.tracker)
+            app.assert_not_called()
+        self.session.input.tap.assert_called_once_with(1586, 120, jitter=0)
+        self.assertEqual(self.checkpoint.load()['notice_taps'], 1)
+        self.tracker.mark_farm_success.assert_not_called()
+
+    def test_new_payment_during_verified_announcement_blocks_close(self):
+        from test_home_popup_recovery import cosmetics
+        image = cosmetics()
+        self.checkpoint.update('returning_home')
+        def captures():
+            yield image
+            atomic_json(self.config.data_dir/'upgrades/state.json', {'pending': {'phase': 'paying'}})
+            yield image.copy()
+        self.session.capture.screenshot.side_effect = captures()
+        with self.assertRaisesRegex(RecoveryRequired, 'pending action'):
+            recover_attack(self.session, tracker=self.tracker)
+        self.assertNotIn('notice_taps', self.checkpoint.load())
+        self.session.input.tap.assert_not_called()
+        self.tracker.mark_farm_success.assert_not_called()
+
+    def test_return_from_search_never_taps_through_a_new_popup(self):
+        from test_home_popup_recovery import unknown_popup
+        self.checkpoint.update('matchmaking', deployment_possible=False)
+        popup = unknown_popup()
+        self.session.capture.screenshot.side_effect = [self.frame, popup, popup.copy()]
+        with patch('coc_bot.vision.opponent_search.search_return_button', return_value=(400, 340)):
+            with self.assertRaises(RecoveryRequired):
+                recover_attack(self.session, tracker=self.tracker)
+        self.assertNotIn('search_cancel_sent', self.checkpoint.load())
+        self.session.input.tap.assert_not_called()
+        self.session.input.back.assert_not_called()
+
+    def test_exhausted_store_notice_cannot_restart_from_a_repeated_capture(self):
         store = cv2.imread(str(Path(__file__).parent / 'fixtures/accounts/black-friday-notice.jpg'))
         self.checkpoint.update('returning_home', attempts=3, notice_taps=6)
         self.session.capture.screenshot.return_value = store
+        with patch('coc_bot.adb.app.AppController') as app:
+            with self.assertRaisesRegex(RecoveryRequired, 'independent screenshots'):
+                recover_attack(self.session)
+            app.assert_not_called()
+        self.session.input.tap.assert_not_called()
+        self.assertNotIn('relaunch_attempted', self.checkpoint.load())
+
+    def test_stuck_store_notice_can_relaunch_only_once(self):
+        store = cv2.imread(str(Path(__file__).parent / 'fixtures/accounts/black-friday-notice.jpg'))
+        self.checkpoint.update('returning_home', attempts=3, notice_taps=6)
+        self.session.capture.screenshot.side_effect = store.copy
         self.session.config = replace(self.config, game_load_timeout_seconds=1)
         with patch('coc_bot.adb.app.AppController') as app, \
                 patch('coc_bot.progression.home.recover_home_overlay', return_value=True):
@@ -360,7 +432,7 @@ class RecoveryTests(TestCase):
         self.nav.classifier.looks_like_live_replay.return_value = False
         self.nav.classifier.looks_like_surrender_dialog.return_value = False
         self.checkpoint.update('returning_home', attempts=3, entered_opponent=True)
-        self.session.capture.screenshot.return_value = frame
+        self.session.capture.screenshot.side_effect = frame.copy
         self.session.config = replace(self.config, game_load_timeout_seconds=2)
         return frame
 
@@ -374,6 +446,7 @@ class RecoveryTests(TestCase):
                 patch('coc_bot.progression.home.recover_home_overlay', return_value=False):
             def launch():
                 self.assertTrue(self.checkpoint.load()['relaunch_attempted'])
+                self.session.capture.screenshot.side_effect = None
                 self.session.capture.screenshot.return_value = self.frame
             app.return_value.launch.side_effect = launch
             self.tracker.mark_farm_success.side_effect = lambda **_: verify.assert_called_once()
@@ -423,7 +496,7 @@ class RecoveryTests(TestCase):
                         self.session.client.stop_check.return_value = True
                     else:
                         atomic_json(self.config.data_dir/'upgrades/state.json', {'pending': {'phase': 'paying'}})
-                    yield popup
+                    yield popup.copy()
                 self.session.capture.screenshot.side_effect = captures()
                 with self.assertRaises(AdbStopped if case == 'stop' else RecoveryRequired):
                     recover_attack(self.session, tracker=self.tracker)

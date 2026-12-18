@@ -4,6 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import hashlib
+from coc_bot.vision.auxiliary import bright_close_icon
 
 
 @lru_cache(maxsize=64)
@@ -159,9 +160,10 @@ def stalled_season_bank_visible(frame):
     return True
 
 
-def _announcement_close(frame, anchors):
+def _announcement_close(frame, anchors, *, red_x=True):
     if not isinstance(frame,np.ndarray) or not 1.6<frame.shape[1]/frame.shape[0]<1.95:return None
-    image=cv2.resize(frame,(1853,1048));point=None
+    image = frame if frame.shape[:2] == (1048, 1853) else cv2.resize(frame, (1853, 1048))
+    point = None
     for name,box in anchors:
         ref=_reference(name)
         if ref is None:return None
@@ -170,6 +172,8 @@ def _announcement_close(frame, anchors):
         observed=region[y:y+ref.shape[0],x:x+ref.shape[1]]
         if score<.97 or observed.mean()<ref.mean()*.90:return None
         if name.endswith('_close'):
+            if red_x and not bright_close_icon(observed):
+                return None
             point=(round((x0+x+ref.shape[1]/2)*frame.shape[1]/1853),
                    round((y0+y+ref.shape[0]/2)*frame.shape[0]/1048))
     return point
@@ -240,10 +244,22 @@ def complete_set_close_button(frame):
     ])
 
 
+def home_announcement(frame):
+    """Keep the event identity as well as its often shared close location."""
+    for name, detect in (
+        ('complete_set', complete_set_close_button), ('black_friday', black_friday_close_button),
+        ('hammer_jam', hammer_jam_close_button), ('gold_pass', gold_pass_offer_close_button),
+        ('mass_mommas', mass_mommas_close_button), ('town_hall_19', town_hall_19_close_button),
+    ):
+        point = detect(frame)
+        if point is not None:
+            return name, point
+    return None
+
+
 def home_announcement_close_button(frame):
-    return (complete_set_close_button(frame) or black_friday_close_button(frame)
-            or hammer_jam_close_button(frame) or gold_pass_offer_close_button(frame)
-            or mass_mommas_close_button(frame) or town_hall_19_close_button(frame))
+    match = home_announcement(frame)
+    return match[1] if match else None
 
 
 def dimmed_home_popup(frame):
@@ -270,16 +286,25 @@ def dimmed_home_popup(frame):
     return cv2.countNonZero(cv2.inRange(gray[50:475, 145:781], 210, 255)) >= 300
 
 
+def panel_stamp(frame):
+    """Sample the artwork, captions and buttons without the surrounding village."""
+    return cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA)[6:48, 16:80].copy()
+
+
+def same_panel(stamp, fresh):
+    # A small confirmation over the artwork can disappear in a global mean.
+    difference = cv2.absdiff(stamp, panel_stamp(fresh))
+    return (difference.mean() < 4 and
+            cv2.resize(difference, (16, 14), interpolation=cv2.INTER_AREA).max() < 35)
+
+
 def same_home_popup(first, second):
     """Reject loading transitions, stacked dialogs and changed foregrounds."""
     if (not dimmed_home_popup(first) or not dimmed_home_popup(second)
             or first.shape != second.shape):
         return False
 
-    def foreground(frame):
-        return cv2.resize(frame, (96, 54), interpolation=cv2.INTER_AREA)[6:48, 16:80]
-
-    return cv2.absdiff(foreground(first), foreground(second)).mean() < 4
+    return same_panel(panel_stamp(first), second)
 
 
 def optional_update_visible(frame):
@@ -370,7 +395,7 @@ def home_star_bonus_button(frame):
     claim = _announcement_close(frame, [
         ('claim_bonus_title',(540,152,1310,286)),
         ('claim_bonus_treasury',(600,463,1250,558)),
-        ('claim_bonus_close',(765,750,1090,900))])
+        ('claim_bonus_close',(765,750,1090,900))], red_x=False)  # Delivered loot has a green button.
     if claim is not None:return claim
     image=cv2.resize(frame,(1853,1048));point=None
     for name,box in [('home_star_bonus_title',(560,60,1320,160)),

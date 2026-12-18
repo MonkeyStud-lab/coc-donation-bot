@@ -35,7 +35,18 @@ class ConnectionDialogTests(TestCase):
             self.assertIsNone(connection_retry_button(cv2.imread(str(ROOT/name))),name)
 
     def nav(self):
-        return SimpleNamespace(_stopping=Mock(return_value=False),capture=Mock(),input=Mock())
+        capture = Mock()
+        capture.native_pair.return_value = True
+        return SimpleNamespace(_stopping=Mock(return_value=False),capture=capture,input=Mock())
+
+    def test_cached_or_preview_retry_is_rejected(self):
+        nav, image = self.nav(), self.frame()
+        nav.capture.screenshot.return_value = image
+        self.assertFalse(recover_connection_error(nav, image))
+        nav.capture.native_pair.return_value = False
+        nav.capture.screenshot.return_value = image.copy()
+        self.assertFalse(recover_connection_error(nav, image))
+        nav.input.tap.assert_not_called()
 
     def test_retry_is_fresh_verified_bounded_and_cooldown_never_falls_through(self):
         nav=self.nav();nav.capture.screenshot.return_value=self.frame()

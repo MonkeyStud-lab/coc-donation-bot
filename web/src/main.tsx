@@ -2,12 +2,14 @@ import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {AttackObservation} from './AttackObservation';
 import {AttackPlanner} from './AttackPlanner';
 import {Accounts} from './Accounts';
+import {PopupReview} from './PopupReview';
 import {SettingsPanel} from './SettingsPanel';
 import {harborPalette,paletteProperties} from './interfacePalettes';
 import {EmptyState,Icon,pageIcons,pageLabels,ResourceLevels,ResourceStatus} from './ui';
 import {createRoot} from 'react-dom/client';
 import './style.css';
 import './harbor.css';
+import './popup-review.css';
 
 type Status = {active:boolean; state:string; operation:string|null; activity:string|null; result:any; error:string|null; failed_at?:number|null; failed_account?:string|null;
   account?:{id:string;nickname:string;tag:string};account_pending?:boolean;
@@ -84,6 +86,7 @@ function App(){
   const [viewer,setViewer]=useState(false);
   const [live,setLive]=useState(false);
   const [libraryTab,setLibraryTab]=useState('Calibrations'),[toolGroup,setToolGroup]=useState('Upgrades');
+  const [popupRefresh,setPopupRefresh]=useState(0);
   const [captureIntent,setCaptureIntent]=useState<Part|null>(null);
   const pendingCapture=useRef(false),logEnd=useRef<HTMLDivElement>(null);
   function acceptSession(x:{csrf:string;password_required:boolean}){
@@ -304,7 +307,8 @@ function App(){
         </div>
       </>:<EmptyState icon="setup">Loading setup…</EmptyState>}</section></div></>}
     {page==='Library'&&<>
-      <div className="page-actions"><div className="tabs" aria-label="Library views">{['Calibrations','Screenshots'].map(tab=><button key={tab} aria-pressed={libraryTab===tab} className={libraryTab===tab?'selected':''} onClick={()=>setLibraryTab(tab)}>{tab}</button>)}</div><div className="action-spacer"/><button className="icon-button" aria-label="Refresh library" onClick={()=>attempt(reload)}><Icon name="refresh" size={18}/></button></div>
+      <div className="page-actions library-actions"><div className="tabs" aria-label="Library views">{['Calibrations','Screenshots','Popup review'].map(tab=><button key={tab} aria-pressed={libraryTab===tab} className={libraryTab===tab?'selected':''} onClick={()=>setLibraryTab(tab)}>{tab}</button>)}</div><div className="action-spacer"/><button className="icon-button" aria-label="Refresh library" onClick={()=>libraryTab==='Popup review'?setPopupRefresh(n=>n+1):attempt(reload)}><Icon name="refresh" size={18}/></button></div>
+      {libraryTab==='Popup review'&&<PopupReview key={popupRefresh} api={api} base={BASE}/>}
       {libraryTab==='Calibrations'&&<><div className="toolbar"><button className="primary" disabled={locked} onClick={()=>attempt(async()=>{await api('backups','POST');await reload();})}><Icon name="plus" size={17}/>Back up calibration</button>
         <button disabled={locked} onClick={()=>{const name=prompt('Profile name');if(name)attempt(async()=>{await api('profiles','POST',{name});await reload();});}}>Save profile</button>
         <label className="upload">Import calibration<input type="file" accept=".zip" disabled={locked} onChange={e=>{

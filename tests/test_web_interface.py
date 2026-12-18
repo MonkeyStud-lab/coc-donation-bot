@@ -58,6 +58,50 @@ class WebTests(TestCase):
         self.assertEqual(result.status_code, 200)
         self.headers = {"X-CSRF-Token": result.json()["csrf"]}
 
+    def test_popup_review_stays_on_the_archived_profile_and_never_uses_a_device(self):
+        from coc_bot.accounts.store import AccountStore, write
+        from coc_bot.vision.collection import SmartFrameRecorder
+        store = AccountStore(self.home)
+        first = store.register({'tag':'#PYLQG'}, 'First', ['donating'])
+        second = store.register({'tag':'#YQGRJPC2L'}, 'Second', ['farming'])
+        root = store.profile(first) / 'data/collection'
+        frame = np.full((120, 216, 3), 45, np.uint8)
+        worker = SmartFrameRecorder(root)
+        worker.on_frame(frame)
+        worker.note_popup(frame, 'unfamiliar')
+        worker.close()
+        worker._worker.join(8)
+        path = '/api/library/popups'
+        with patch.object(self.service, 'session', side_effect=AssertionError('No device access')), \
+                patch.object(self.service, 'job', side_effect=AssertionError('No bot operation')):
+            entry, = self.client.get(path).json()['items']
+            self.assertEqual(entry['profile'], first['id'])
+            self.assertNotIn('file', entry)
+            image = f"{path}/{entry['profile']}/{entry['id']}/image"
+            label = image.removesuffix('image') + 'label'
+            self.assertEqual(self.client.get(image).headers['content-type'], 'image/png')
+            write(store.path, store.load() | {'active': second['id']})
+            before = store.load()
+            body = {'decision':'close', 'x':214, 'y':3, 'revision':0}
+            self.assertEqual(self.client.put(label, json=body).status_code, 403)
+            for edit in ({'x':216}, {'x':-1}, {'y':120}, {'x':True}, {'decision':'unsafe'},
+                         {'decision':'tap'}, {'send':True}):
+                response = self.client.put(label, headers=self.headers, json=body | edit)
+                self.assertIn(response.status_code, (400, 422))
+            self.assertFalse((root/'popup-labels').exists())
+            saved = self.client.put(label, headers=self.headers, json=body)
+            self.assertEqual(saved.json(), body | {'revision':1})
+            self.assertEqual(self.client.put(label, headers=self.headers, json=body).status_code, 409)
+            safe = self.client.put(label, headers=self.headers, json={'decision':'unsafe','revision':1})
+            self.assertEqual(safe.json(), {'decision':'unsafe', 'x':None, 'y':None, 'revision':2})
+            self.assertEqual(self.client.get(path).json()['items'][0]['label'], safe.json())
+            self.assertEqual(self.client.get(image.replace(first['id'], second['id'])).status_code, 404)
+            self.assertEqual(store.load(), before)
+            self.assertFalse((store.profile(second)/'data/collection/popup-labels').exists())
+            self.client.cookies.clear()
+            self.assertEqual(self.client.get(image).status_code, 401)
+            self.assertEqual(self.client.get(path).status_code, 401)
+
     def test_corrupt_resource_history_does_not_break_status_or_stop(self):
         path=self.home/'data/resources/home.json';path.parent.mkdir(parents=True)
         path.write_text('{"observed_at":NaN}')

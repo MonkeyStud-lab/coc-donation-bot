@@ -15,6 +15,7 @@ from coc_bot.auxiliary_recovery import AuxiliaryRecovery
 from coc_bot.vision.matcher import MatchResult, TemplateMatcher
 from coc_bot.vision.rois import ROI, roi_center, denormalize_roi
 from coc_bot.vision.screens import BotMode, ScreenClassifier, ScreenType
+from coc_bot.vision.popups import foreground
 
 
 class Navigator:
@@ -37,6 +38,7 @@ class Navigator:
         self._last_jump_at = 0.0
         self.stop_check: Callable[[], bool] | None = None
         self.recover_blocked_chat: Callable[[], bool] | None = None
+        self.popup_review_required = False
         self._idle_reload_times: list[float] = []
 
     def _stopping(self) -> bool:
@@ -65,6 +67,7 @@ class Navigator:
         timeout: float | None = None,
         has_donate_request: Callable[[np.ndarray], bool] | None = None,
     ) -> bool:
+        self.popup_review_required = False
         if not getattr(self.config, 'donation_enabled', True):
             from coc_bot.progression.home import ensure_home
             return ensure_home(self, min(timeout or 15, 30))
@@ -84,26 +87,24 @@ class Navigator:
                     logger.info("ensure_clan_chat: stop requested — aborting")
                     return False
                 frame = self.capture.screenshot()
-                from coc_bot.vision.connection_dialog import recover_connection_error
-                if recover_connection_error(self,frame):
-                    if self._sleep(1):return False
-                    continue
-                from coc_bot.progression.home import recover_home_bonus,recover_home_announcement,recover_free_chest,recover_reward_summary
-                if (recover_home_announcement(self,frame) or recover_reward_summary(self,frame)
-                    or recover_free_chest(self,frame) or recover_home_bonus(self,frame)):
-                    if self._sleep(.6):return False
-                    continue
-                from coc_bot.vision.notices import dimmed_home_popup
-                if dimmed_home_popup(frame):
-                    from coc_bot.progression.home import recover_home_overlay
-                    if recover_home_overlay(self, frame):
+                from coc_bot.progression.home import (recover_home_bonus, recover_free_chest,
+                    recover_reward_summary, destination_confirmed, recover_home_overlay)
+                view = foreground(frame, self.classifier)
+                if view.blocked:
+                    if recover_home_overlay(self, frame, view=view):
                         if self._sleep(.6):return False
                         continue
-                    if popup_rechecked or not self.recover_blocked_chat or not self.recover_blocked_chat():
+                    if (view.kind != 'uncertain' or popup_rechecked
+                            or not self.recover_blocked_chat or not self.recover_blocked_chat()):
+                        self.popup_review_required = view.kind not in ('connection', 'reload')
                         return False
                     popup_rechecked = True
                     deadline = time.time() + timeout
                     continue  # Reacquire chat on a new frame after verification.
+                if (recover_reward_summary(self,frame) or recover_free_chest(self,frame)
+                        or recover_home_bonus(self,frame)):
+                    if self._sleep(.6):return False
+                    continue
                 if self.classifier.is_global_chat(frame, allow_ocr=False):
                     self._return_from_global_chat(frame)
                     if self._sleep(0.8):
@@ -130,18 +131,16 @@ class Navigator:
                         close_streak = 0
                     if close_streak >= 3:
                         logger.warning(
-                            "Stuck in donation-panel close loop — opening clan chat instead"
+                            "Donation panel did not close, deferring navigation"
                         )
-                        self._open_clan_chat(self.capture.screenshot())
-                        close_streak = 0
-                        if self._sleep(1.0):
-                            return False
+                        return False
                     continue
 
                 close_streak = 0
 
                 if screen == ScreenType.POPUP:
                     if self._dismiss_popup(frame) is False:
+                        self.popup_review_required = True
                         return False
                     if self._sleep(1.0):
                         return False
@@ -154,10 +153,15 @@ class Navigator:
                         if self._sleep(0.8):
                             return False
                         continue
+                    destination_confirmed(self)
                     self.navigate_to_donation_requests(frame, has_donate_request)
                     return True
 
-                if screen == ScreenType.HOME or screen == ScreenType.UNKNOWN:
+                if screen == ScreenType.UNKNOWN:
+                    from coc_bot.progression.home import report_popup
+                    report_popup(self, frame, 'ambiguous')
+                    return False
+                if screen == ScreenType.HOME:
                     open_chat = self.classifier._open_chat_icon_visible(frame)  # noqa: SLF001
                     attack = self.classifier._home_attack_chip_visible(frame)  # noqa: SLF001
                     logger.info(
@@ -195,7 +199,8 @@ class Navigator:
                         # The two multiplayer cards can resemble a surrender dialog.
                         # Events can cover the village behind the drawer. Use the native Back action.
                         fresh = self.capture.screenshot()
-                        if self.classifier.find_direct_match_button(fresh) and not self._stopping():
+                        if (not foreground(fresh, self.classifier).blocked
+                                and self.classifier.find_direct_match_button(fresh) and not self._stopping()):
                             self.input.back()
                         if self._sleep(.6):return False
                         continue
@@ -269,6 +274,8 @@ class Navigator:
         return interrupted_sleep(seconds, self.stop_check)
 
     def _open_clan_chat(self, frame: np.ndarray) -> None:
+        if self.classifier.looks_like_blocking_popup(frame):
+            return
         h, w = frame.shape[:2]
         # Prefer a live template hit over a stale tap point (coords drift / wrong target).
         template = self.load_template("open_chat")
@@ -332,6 +339,8 @@ class Navigator:
 
     def _return_from_global_chat(self, frame: np.ndarray) -> None:
         """Tap the swords/shield tab to leave Chat Groups for clan chat."""
+        if self.classifier.looks_like_blocking_popup(frame):
+            return
         point = self.clan_chat_tab_point(frame)
         if point is None:
             logger.warning(
@@ -407,6 +416,8 @@ class Navigator:
         if frame is None:
             frame = self.capture.screenshot()
 
+        if self.classifier.looks_like_blocking_popup(frame):
+            return False
         if self.classifier.is_global_chat(frame, allow_ocr=False):
             # Global chat moves the orange arrow. Switch back before using the
             # calibrated clan drawer close point; the caller verifies afterward.
@@ -479,25 +490,15 @@ class Navigator:
             logger.warning("tap_outside_donation not calibrated — using BACK")
             self.input.back()
 
-    def _dismiss_popup(self, frame: np.ndarray) -> bool | None:
-        """
-        Clear launch/news/Star Bonus modals.
-
-        Prefer calibrated Okay/Claim. Otherwise tap a screen corner outside the
-        centered card (Star Bonus dismisses from any corner).
-        """
+    def _dismiss_popup(self, frame: np.ndarray, *, previous=None) -> bool | None:
+        """Only positive foreground evidence can authorize a popup control."""
         if self._stopping():
             return False
-        reload_point = self.classifier.find_reload_game_button(frame)
-        from coc_bot.vision.battle_menu import reward_continue_button
-        reward = reward_continue_button(frame, stop_check=self.stop_check)
+        view = foreground(frame, self.classifier)
         if self._stopping():
             return False
-        if reward is not None:
-            logger.info("Resource reward verified — tapping Continue at {}", reward)
-            self.input.tap(*reward, jitter=0)
-            return True
-        if reload_point is not None:
+        if view.kind == 'reload':
+            reload_point = view.point
             now = time.monotonic()
             self._idle_reload_times = [t for t in self._idle_reload_times if now - t < 120]
             if len(self._idle_reload_times) >= 3:
@@ -505,39 +506,23 @@ class Navigator:
                 return False
             if self._idle_reload_times and now - self._idle_reload_times[-1] < 10:
                 return None  # Let the game finish reloading; never fall back to a corner.
-            if self._stopping():
+            from coc_bot.vision.popups import fresh_pair
+            first, second = ((frame, self.capture.screenshot()) if previous is None else (previous, frame))
+            if (self._stopping() or not fresh_pair(self.capture, first, second)
+                    or foreground(second if previous is None else first, self.classifier) != view
+                    or self._stopping()):
                 return False
             logger.info("Anyone there? inactivity dialog — tapping Reload game at ({}, {})", *reload_point)
             self.input.tap(*reload_point, jitter=0)
             self._idle_reload_times.append(now)
             ScreenClassifier.arm_live_replay_watch()
             return True
-        from coc_bot.vision.notices import dimmed_home_popup
-        if dimmed_home_popup(frame):
-            # Never let a stored Okay point hit Update or an unknown store offer.
-            from coc_bot.progression.home import recover_home_announcement, recover_home_bonus, recover_optional_update
-            return (recover_optional_update(self, frame) or recover_home_announcement(self, frame)
-                    or recover_home_bonus(self, frame))
-        template = self.load_template("popup_dismiss")
-        if template is not None:
-            match = self.matcher.find(frame, template)
-            if match:
-                cx, cy = match.center
-                logger.info("Dismissing popup via template at ({}, {})", cx, cy)
-                self.input.tap(cx, cy)
-                return
-
-        point = self.config.tap_points.get("dismiss_popup")
-        if point:
-            logger.info("Dismissing popup via tap point ({}, {})", point[0], point[1])
-            self.input.tap(point[0], point[1])
-            return
-
-        h, w = frame.shape[:2]
-        # Top-right corner — outside the blue Star Bonus / news card.
-        tx, ty = int(w * 0.96), int(h * 0.05)
-        logger.info("Dismissing popup — tap corner ({}, {})", tx, ty)
-        self.input.tap(tx, ty)
+        from coc_bot.progression.home import recover_home_overlay, report_popup
+        if recover_home_overlay(self, frame, view=view):
+            return True
+        if not view.blocked:
+            report_popup(self, frame, 'ambiguous')
+        return False
 
     def _chat_region_roi(self, region: str) -> list[float] | None:
         """
@@ -629,6 +614,8 @@ class Navigator:
         if frame is None:
             frame = self.capture.screenshot()
 
+        if self.classifier.looks_like_blocking_popup(frame):
+            return False
         if has_donate_request and has_donate_request(frame):
             logger.debug("Donate button visible on screen — skipping exclamation tap")
             return False

@@ -6,6 +6,7 @@ import base64
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import html
 import math
 import json
@@ -54,6 +55,23 @@ class Candidate:
     verdicts: list[dict] = field(default_factory=list)
     model: dict | None = None
     events: list[dict] = field(default_factory=list)
+    popup: str | None = None
+    popup_controls: str | None = None
+
+
+def _popup_controls(frame):
+    """A small new price or a missing X can disappear in a whole-frame fingerprint."""
+    from coc_bot.vision.popups import prompt_layout
+    h, w = frame.shape[:2]
+    digest = hashlib.sha256()
+    if prompt_layout(frame) in ('single_action', 'choice'):
+        # Small prompts put their X, price and message above the event footer.
+        digest.update(frame[h//4:h*76//100, w//4:w*3//4].tobytes())
+        return digest.hexdigest()
+    for region in (frame[h*6//100:h*17//100, w*81//100:w*89//100],
+                   frame[h*65//100:h*92//100, w//4:w*3//4]):
+        digest.update(region.tobytes())
+    return digest.hexdigest()
 
 
 def fingerprint(frame: np.ndarray) -> np.ndarray:
@@ -180,6 +198,8 @@ class SmartFrameRecorder:
         self._incident_counts = Counter()
         self._history = deque(maxlen=4096)
         self._incident_history = deque(maxlen=128)
+        self._popup_history = deque(maxlen=128)
+        self._reserved = False
         self._recent = deque(maxlen=2)
         self._post = None
         self._last_hint = "unknown"
@@ -219,6 +239,24 @@ class SmartFrameRecorder:
         with self._lock:
             if self._pending is not None and self._pending.frame is frame:
                 self._pending.verdicts.append({"screen": screen, "mode": mode})
+
+    def note_popup(self, frame, reason):
+        from coc_bot.vision.popup_review import REASONS
+        with self._lock:
+            item = self._pending
+            if item is not None and item.frame is frame and reason in REASONS:
+                item.popup = max(reason, item.popup or reason, key=REASONS.index)
+
+    @classmethod
+    def save_startup_popup(cls, data_dir, frame, reason, options):
+        # Fleet handoff precedes the usual worker. Use its existing lease,
+        # archive and quotas, and never start a second screen capture source.
+        recorder = cls(data_dir / 'collection', data_dir=data_dir, options=options)
+        try:
+            recorder.on_frame(frame)
+            recorder.note_popup(frame, reason)
+        finally:
+            recorder.close()
 
     def note_model(self, frame, prediction, model_id):
         with self._lock:
@@ -282,6 +320,8 @@ class SmartFrameRecorder:
                 fp = np.frombuffer(base64.b64decode(row["fingerprint"], validate=True), dtype=np.uint8)
                 if len(fp) == 4352:
                     self._history.append(fp)
+                    if isinstance(row.get('popup_id'), str) and isinstance(row.get('popup_controls'), str):
+                        self._popup_history.append((row['popup_id'], row['popup_controls'], fp))
                     if row.get("incident") and row.get("context") == "trigger":
                         kind = row.get("incident_kind", "failure")
                         self._incident_history.append((kind, fp))
@@ -335,6 +375,24 @@ class SmartFrameRecorder:
             self._last_hint = hint
         fp = fingerprint(item.frame)
         day = datetime.now(timezone.utc).date().isoformat()
+        if item.popup:
+            # Store the trigger first. Ordinary duplicates, context frames and
+            # the per-screen limit must not swallow the only reviewable image.
+            from coc_bot.vision.popup_review import repeat
+            timestamp = datetime.fromtimestamp(item.ts, timezone.utc).isoformat()
+            item.popup_controls = _popup_controls(item.frame)
+            for ident, controls, previous in reversed(self._popup_history):
+                if (controls == item.popup_controls and near_duplicate(fp, [previous])
+                        and repeat(self.root, ident, timestamp, item.popup)):
+                    self._stats['repeated_popups'] += 1
+                    return
+            if self._incident_counts[day] >= self.options.incident_limit:
+                self._stats['popup_quota_dropped'] += 1
+                return
+            if self._save(item, 'popup', False, fp, ['popup_review'], 'critical',
+                          uuid.uuid4().hex[:12], 'popup', 'trigger'):
+                self._incident_counts[day] += 1
+            return
         failures = [e for e in item.events if e["kind"] not in ("action_confirmed",)]
         if failures:
             kind = failures[0]["kind"]
@@ -390,6 +448,9 @@ class SmartFrameRecorder:
         if self._pause:
             self._stats["paused_dropped"] += 1
             return False
+        if not item.popup and self._reserved:
+            self._stats["reserve_dropped"] += 1
+            return False
         if (self._day_counts[day] >= self.options.daily_limit
                 or (priority == "ordinary" and self._ordinary_counts[day] >= min(self.options.ordinary_limit, self.options.daily_limit))
                 or (not incident and self._screen_counts[(day, hint)] >= self.options.per_screen_limit)):
@@ -400,6 +461,14 @@ class SmartFrameRecorder:
             raise OSError("Could not encode screenshot")
         # Reserve metadata / review-gallery headroom too. Never delete old data.
         required = encoded.nbytes + 32768
+        # An oversized ordinary frame must not prevent a smaller popup from
+        # fitting in the last 1% (at most 16 MiB) of the configured cap.
+        reserve = min(16 * 1024**2, self.options.storage_bytes // 100)
+        remaining = self.options.storage_bytes - self._used_bytes
+        if not item.popup and 32768 < remaining < required + reserve:
+            self._reserved = True
+            self._stats["reserve_dropped"] += 1
+            return False
         if self._used_bytes + required > self.options.storage_bytes:
             self._pause = "Storage limit reached"
         elif shutil.disk_usage(self.root).free < self.options.reserve_free_bytes + required:
@@ -415,6 +484,9 @@ class SmartFrameRecorder:
                   "reason": reasons, "priority": priority, "incident": incident, "incident_kind": kind,
                   "context": context, "width": w, "height": h,
                   "fingerprint": base64.b64encode(fp.tobytes()).decode("ascii"), "labels_verified": False}
+        if item.popup:
+            record['popup_id'] = hashlib.sha256(encoded).hexdigest()
+            record['popup_controls'] = item.popup_controls
         temporary = path.with_suffix(".png.tmp")
         try:
             temporary.write_bytes(encoded.tobytes())
@@ -432,6 +504,10 @@ class SmartFrameRecorder:
         self._history.append(fp)
         self._stats["saved"] += 1
         self._stats[f"reason:{reasons[0]}"] += 1
+        if item.popup:
+            from coc_bot.vision.popup_review import register
+            register(self.root, record, item.frame, item.popup)
+            self._popup_history.append((record['popup_id'], item.popup_controls, fp))
         return True
 
     @staticmethod
@@ -446,6 +522,7 @@ class SmartFrameRecorder:
         with self._lock:
             stats = dict(self._stats)
         report = {"session": self.session, "stats": stats, "paused": self._pause,
+                  "popup_reserve_only": self._reserved, "daily_incidents": dict(self._incident_counts),
                   "approximate_storage_bytes": getattr(self, "_used_bytes", 0),
                   "daily_saved": dict(self._day_counts), "limits": vars(self.options)}
         temp = self.root / "status.json.tmp"

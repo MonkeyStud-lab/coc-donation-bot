@@ -306,6 +306,33 @@ def note_event(kind: str, **details) -> None:
     _note("note_event", kind, details)
 
 
+def note_popup(config, frame, reason):
+    """Bind the review to this exact frame, even during initial recovery."""
+    from coc_bot.vision.popups import prompt_layout
+    if not isinstance(frame, np.ndarray) or not frame.size or prompt_layout(frame) == 'system':
+        return
+    if _active is not None:
+        if getattr(_active, 'data_dir', None) != getattr(config, 'data_dir', None):
+            return
+        _note("note_popup", frame, reason)
+        return
+    # Startup and account switches run before normal recording. Only retain
+    # a blocked notice when this profile has opted in to smart collection.
+    if _smart_options is None and getattr(config, 'collection_enabled', None) is not True:
+        return
+    try:
+        from coc_bot.vision.collection import CollectionOptions, SmartFrameRecorder
+        from coc_bot.vision.notices import dimmed_home_popup
+        if not dimmed_home_popup(frame):
+            return  # Never start a collection session for login or switch UI.
+        opts = _smart_options or CollectionOptions(
+            daily_limit=config.collection_daily_limit,
+            storage_bytes=int(config.collection_storage_gb * 1024**3))
+        SmartFrameRecorder.save_startup_popup(config.data_dir, frame, reason, opts)
+    except Exception as exc:
+        logger.warning("Skipped popup review during startup: {}", exc)
+
+
 def note_phase(phase: str) -> None:
     _note("note_phase", phase)
 

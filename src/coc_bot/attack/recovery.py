@@ -16,6 +16,7 @@ import cv2
 from loguru import logger
 
 from coc_bot.attack.army import check_stop
+from coc_bot.vision.popups import foreground, fresh_pair
 from coc_bot.vision.screens import BotMode, ScreenType
 
 
@@ -272,12 +273,31 @@ def can_recover_returning_attack(config, *, allow_search=False):
     )
 
 
-def _return_notice(frame):
-    from coc_bot.vision.notices import (
-        defense_results_return_button, home_announcement_close_button, welcome_back_button,
-    )
-    return (home_announcement_close_button(frame) or welcome_back_button(frame)
-            or defense_results_return_button(frame))
+def reserve_return_notice(checkpoint, attack_id, view):
+    """Record a verified dismissal before input in both normal and saved returns."""
+    state = checkpoint.load()
+    if (not state or state['id'] != attack_id or not can_recover_returning_attack(checkpoint.config)):
+        raise RecoveryRequired('Another pending action blocks return-home navigation')
+    if state.get('notice_taps', 0) >= 6:
+        raise RecoveryRequired('The return notice limit has already been reached.')
+    fields = {'notice_taps': state.get('notice_taps', 0) + 1}
+    if view.kind == 'announcement':
+        closed = state.get('closed_announcements', [])
+        if view.name in closed:
+            raise RecoveryRequired('The announcement persisted after closing. Attack saved for review.')
+        fields['closed_announcements'] = [*closed, view.name]
+    checkpoint.update(**fields)
+    return fields
+
+
+def _return_notice(frame, view=None):
+    from coc_bot.vision.notices import defense_results_return_button, welcome_back_button
+    view = view or foreground(frame)
+    if view.kind == 'announcement':
+        return view.point
+    if view.kind not in ('clear', 'uncertain') or view.name:
+        return None
+    return welcome_back_button(frame) or defense_results_return_button(frame)
 
 
 def _relaunch_after_results(session, checkpoint, frame, *, popup=False):
@@ -285,7 +305,6 @@ def _relaunch_after_results(session, checkpoint, frame, *, popup=False):
     from coc_bot.adb.client import AdbError, AdbStopped
     from coc_bot.vision.battle_menu import active_battle_ready, battlefield_ready, home_build_control_visible
     from coc_bot.progression.home import recover_home_overlay, stalled_home_popup
-    from coc_bot.vision.notices import dimmed_home_popup
 
     stop = session.client.stop_check
     state = checkpoint.load()
@@ -307,15 +326,30 @@ def _relaunch_after_results(session, checkpoint, frame, *, popup=False):
     check_stop(stop)
     if not popup and not finished(frame):
         return False
+    first_view = foreground(frame, nav.classifier)
+    from coc_bot.vision.notices import panel_stamp, same_panel
+    stamp = panel_stamp(frame) if first_view.kind == 'announcement' else None
     session._sleep(4. if popup else 1.)
     check_stop(stop)
     fresh = session.capture.screenshot()
     check_stop(stop)
     if popup:
-        if not stalled_home_popup(frame, fresh, nav.classifier, stop):
+        if foreground(fresh, nav.classifier).kind != 'uncertain':
             return False
-    elif fresh.shape != frame.shape or not finished(fresh):
-        return False
+        if not fresh_pair(session.capture, frame, fresh):
+            raise RecoveryRequired('Two independent screenshots are required to restart Clash.')
+        if not stalled_home_popup(frame, fresh, nav.classifier, stop):
+            check_stop(stop)
+            raise RecoveryRequired('The popup or battle state changed. No restart was sent.')
+    else:
+        if fresh.shape != frame.shape or foreground(fresh, nav.classifier) != first_view:
+            return False
+        if first_view.blocked and not fresh_pair(session.capture, frame, fresh):
+            raise RecoveryRequired('Two independent screenshots are required to restart Clash.')
+        if stamp is not None and not same_panel(stamp, fresh):
+            raise RecoveryRequired('The announcement changed. No restart was sent.')
+        if not finished(fresh):
+            return False
     if checkpoint.load() != state or not can_recover_returning_attack(session.config):
         raise RecoveryRequired('Pending actions changed while confirming the post-battle screen')
     check_stop(stop)
@@ -346,11 +380,17 @@ def _relaunch_after_results(session, checkpoint, frame, *, popup=False):
                 # The app has loaded. The return-home loop owns the reward queue
                 # and its progress timeout, even when the queue outlasts launch.
                 return True
-            # An announcement can leave the village Build button visible.
-            if nav.donation_nav is not None and recover_home_overlay(nav.donation_nav, frame):
+            # The checkpoint owner handles a new popup on a fresh capture.
+            # Never bypass a saved one-shot action here during app startup.
+            view = foreground(frame, nav.classifier)
+            if view.blocked:
+                return True
+            if not can_recover_returning_attack(session.config):
+                raise RecoveryRequired('Another pending action blocks navigation after restart')
+            if nav.donation_nav is not None and recover_home_overlay(nav.donation_nav, frame, view=view):
                 session._sleep(1.)
                 continue
-            if not dimmed_home_popup(frame) and home_build_control_visible(frame):
+            if home_build_control_visible(frame):
                 return True
         session._sleep(1.)
     raise RecoveryRequired('Clash relaunched but Home could not be verified. '
@@ -396,7 +436,7 @@ def _recover_attack(session, *, tracker, verify_account):
                                           battlefield_ready, active_battle_ready, reward_continue_button)
     from coc_bot.attack.planned_farmer import restore_camera
     from coc_bot.vision.connection_dialog import recover_connection_error
-    from coc_bot.vision.notices import dimmed_home_popup
+    from coc_bot.progression.home import report_popup, verify_announcement
     from coc_bot.vision.opponent_search import search_return_button
     deadline = time.monotonic()+240
     reward_stage = None
@@ -418,17 +458,20 @@ def _recover_attack(session, *, tracker, verify_account):
         check_stop(stop)
         frame = session.capture.screenshot()
         check_stop(stop)
+        view = foreground(frame, nav.classifier)
         if state['phase'] == 'matchmaking' and not state.get('deployment_possible'):
-            if donation is not None and recover_connection_error(donation, frame):
+            if (view.kind == 'connection' and donation is not None
+                    and can_recover_returning_attack(session.config, allow_search=True)
+                    and recover_connection_error(donation, frame)):
                 reload_grace_until = time.monotonic() + session.config.game_load_timeout_seconds
                 session._sleep(1.)
                 continue
-            target = search_return_button(frame)
+            target = None if view.blocked else search_return_button(frame)
             if target is not None:
                 if not state.get('search_cancel_sent'):
                     fresh = session.capture.screenshot()
                     check_stop(stop)
-                    if search_return_button(fresh) == target:
+                    if not foreground(fresh, nav.classifier).blocked and search_return_button(fresh) == target:
                         checkpoint.update(search_cancel_sent=True)
                         state['search_cancel_sent'] = True
                         session.input.tap(*target, jitter=0)
@@ -437,8 +480,7 @@ def _recover_attack(session, *, tracker, verify_account):
                 session._sleep(1.)
                 continue
         if donation is not None and state['phase'] == 'returning_home':
-            reload_point = nav.classifier.find_reload_game_button(frame)
-            if isinstance(reload_point, tuple) and len(reload_point) == 2:
+            if view.kind == 'reload':
                 if state.get('reload_sent'):
                     if time.monotonic() >= reload_grace_until:
                         break
@@ -446,47 +488,70 @@ def _recover_attack(session, *, tracker, verify_account):
                     continue
                 fresh = session.capture.screenshot()
                 check_stop(stop)
-                if nav.classifier.find_reload_game_button(fresh) == reload_point:
-                    if not can_recover_returning_attack(session.config):
-                        raise RecoveryRequired('Another pending action blocks Clash reload')
-                    checkpoint.update(reload_sent=True)
-                    state['reload_sent'] = True
-                    donation._dismiss_popup(fresh)
-                    reload_grace_until = time.monotonic() + session.config.game_load_timeout_seconds
-                    session._sleep(1.)
+                if not fresh_pair(session.capture, frame, fresh) or foreground(fresh, nav.classifier) != view:
+                    raise RecoveryRequired('Could not confirm the same inactivity dialog. Attack saved for review.')
+                if not can_recover_returning_attack(session.config):
+                    raise RecoveryRequired('Another pending action blocks Clash reload')
+                checkpoint.update(reload_sent=True)
+                state['reload_sent'] = True
+                if donation._dismiss_popup(fresh, previous=frame) is False:
+                    raise RecoveryRequired('Inactivity reload was blocked. Attack saved for review.')
+                reload_grace_until = time.monotonic() + session.config.game_load_timeout_seconds
+                session._sleep(1.)
                 continue
             # Home controls can show through an announcement or defense report.
-            notice = _return_notice(frame)
+            notice = _return_notice(frame, view)
             if notice is not None:
                 if not can_recover_returning_attack(session.config):
                     raise RecoveryRequired('Another pending action blocks return-home navigation')
+                closed = donation.__dict__.setdefault('_closed_announcements', set())
+                if view.kind == 'announcement':
+                    if view.name in state.get('closed_announcements', ()) or view.name in closed:
+                        report_popup(donation, frame, 'persistent')
+                        raise RecoveryRequired('The announcement persisted after closing. Attack saved for review.')
                 if state.get('notice_taps', 0) >= 6:
                     break
-                fresh = session.capture.screenshot()
-                check_stop(stop)
-                if _return_notice(fresh) == notice:
-                    state['notice_taps'] = state.get('notice_taps', 0) + 1
-                    checkpoint.update(notice_taps=state['notice_taps'])
+                if view.kind == 'announcement':
+                    verified = verify_announcement(session.capture, nav.classifier, frame, view, stop, donation)
+                else:
+                    fresh = session.capture.screenshot()
                     check_stop(stop)
-                    session.input.tap(*notice, jitter=0)
+                    fresh_view = foreground(fresh, nav.classifier)
+                    verified = (fresh_pair(session.capture, frame, fresh) and fresh_view == view
+                                and _return_notice(fresh, fresh_view) == notice)
+                check_stop(stop)
+                if not verified:
+                    if view.kind != 'announcement' and fresh_view.blocked:
+                        report_popup(donation, fresh, 'ambiguous')
+                    raise RecoveryRequired('The return notice changed or could not be verified. Attack saved for review.')
+                state.update(reserve_return_notice(checkpoint, state['id'], view))
+                if view.kind == 'announcement':
+                    closed.add(view.name)
+                check_stop(stop)
+                session.input.tap(*notice, jitter=0)
                 session._sleep(1.)
                 continue
         from coc_bot.progression.home import recover_home_bonus
-        if donation is not None and recover_home_bonus(donation,frame):
+        if not view.blocked and donation is not None and recover_home_bonus(donation,frame):
             session._sleep(.6)
             continue
-        if state['phase'] == 'returning_home' and dimmed_home_popup(frame):
+        if view.blocked:
             # The shaded controls belong to Home, but cannot verify a return.
             # Try specific free notices before considering a restart. An old
             # exhausted unknown-screen budget must not strand this checkpoint.
             from coc_bot.progression.home import recover_home_overlay
             if not can_recover_returning_attack(session.config):
                 raise RecoveryRequired('Another pending action blocks popup recovery')
-            if donation is not None and recover_home_overlay(donation, frame):
+            if donation is not None and recover_home_overlay(donation, frame, view=view):
                 session._sleep(1.)
                 continue
             if state.get('relaunch_attempted'):
+                if donation is not None:
+                    report_popup(donation, frame, 'persistent')
                 break
+            from coc_bot.vision.notices import dimmed_home_popup
+            if view.kind != 'uncertain' or not dimmed_home_popup(frame):
+                raise RecoveryRequired('Unverified notice during Home recovery. The attack is preserved.')
             if _relaunch_after_results(session, checkpoint, frame, popup=True):
                 return _recover_attack(session, tracker=tracker, verify_account=True)
             continue  # Re-evaluate a changed screen without tapping through it.
@@ -496,7 +561,8 @@ def _recover_attack(session, *, tracker, verify_account):
                 check_stop(stop)
                 donation.close_clan_chat(frame)
                 session._sleep(.4)
-                home = home_build_control_visible(session.capture.screenshot())
+                village = session.capture.screenshot()
+                home = not foreground(village, nav.classifier).blocked and home_build_control_visible(village)
         else:
             # Generic HOME/results labels and green scenery are insufficient.
             home = home_build_control_visible(frame)
@@ -515,9 +581,11 @@ def _recover_attack(session, *, tracker, verify_account):
             if donation is None or not donation.ensure_clan_chat():
                 raise RecoveryRequired('Attack recovery could not confirm clan chat; automatic actions remain blocked')
             check_stop(stop)
-            if (getattr(session.config,'donation_enabled',True) and
-                    not nav.classifier._clan_chat_anchor_visible(session.capture.screenshot())):
-                raise RecoveryRequired('Attack recovery did not see the clan-chat anchor; automatic actions remain blocked')
+            if getattr(session.config,'donation_enabled',True):
+                destination = session.capture.screenshot()
+                if (foreground(destination, nav.classifier).blocked
+                        or not nav.classifier._clan_chat_anchor_visible(destination)):
+                    raise RecoveryRequired('Attack recovery did not see the unobstructed clan chat anchor. Automatic actions remain blocked')
             checkpoint.update('home_confirmed')
             finish_attack(session, tracker=tracker)
             logger.info('Interrupted attack recovered — home, camera and clan chat confirmed')

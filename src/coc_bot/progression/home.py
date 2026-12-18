@@ -1,11 +1,30 @@
 """Home confirmation for accounts which cannot or should not open clan chat."""
 import time
+import weakref
 import numpy as np
 from loguru import logger
 from coc_bot.stop import interrupted_sleep
 from coc_bot.vision.battle_menu import home_build_control_visible
 from coc_bot.auxiliary_recovery import AuxiliaryRecovery
 from coc_bot.vision.battle_menu import _white_label
+from coc_bot.vision.notices import panel_stamp, same_panel
+from coc_bot.vision.popups import foreground, fresh_pair
+
+
+def report_popup(nav, frame, reason='unfamiliar'):
+    """Only archive the observation. Review labels never flow back into play."""
+    from coc_bot.vision.recorder import note_popup
+    previous = nav.__dict__.get('_reported_popup')
+    if not isinstance(frame, np.ndarray) or (previous and previous() is frame):
+        return
+    nav._reported_popup = weakref.ref(frame)
+    note_popup(getattr(nav, 'config', None), frame, reason)
+
+
+def destination_confirmed(nav):
+    """Only a confirmed destination ends a sequence of stacked notices."""
+    nav.__dict__.pop('_closed_announcements', None)
+    nav.__dict__.pop('_update_back_sent', None)
 
 
 def stalled_home_popup(frame, fresh, classifier, stop):
@@ -37,17 +56,48 @@ def recover_home_bonus(nav,frame):
     return True
 
 
-def recover_home_announcement(nav,frame):
-    from coc_bot.vision.notices import home_announcement_close_button as close
-    point=close(frame)
-    if point is None:
-        nav.__dict__.pop('_hammer_jam_taps',None)
+def verify_announcement(capture, classifier, frame, view, stopping, nav):
+    if view.kind != 'announcement' or stopping():
         return False
-    if nav._stopping() or nav.__dict__.get('_hammer_jam_taps',0)>=2:return False
-    if close(nav.capture.screenshot())!=point or nav._stopping():return False
-    nav._hammer_jam_taps=nav.__dict__.get('_hammer_jam_taps',0)+1
-    logger.info('Verified announcement — closing before village verification')
-    nav.input.tap(*point,jitter=0)
+    stamp = panel_stamp(frame)
+    fresh = capture.screenshot()
+    if stopping():
+        return False
+    current = foreground(fresh, classifier)
+    if current != view or not fresh_pair(capture, frame, fresh) or not same_panel(stamp, fresh):
+        if current.blocked and not stopping():
+            report_popup(nav, fresh, 'ambiguous')
+        return False
+    return not stopping()
+
+
+def recover_home_announcement(nav, frame, view=None):
+    classifier = getattr(nav, 'classifier', None)
+    view = view or foreground(frame, classifier)
+    if view.kind != 'announcement' or nav._stopping():
+        return False
+    closed = nav.__dict__.setdefault('_closed_announcements', set())
+    # Home and chat may each finish an attack, including on accounts that
+    # never open chat. Carry the same one-shot rule into saved recovery.
+    from coc_bot.attack.recovery import AttackCheckpoint, reserve_return_notice
+    config = getattr(nav, 'config', None)
+    checkpoint = AttackCheckpoint(config) if config is not None else None
+    state = checkpoint.load() if checkpoint is not None else None
+    if view.name in closed or (state and view.name in state.get('closed_announcements', ())):
+        report_popup(nav, frame, 'persistent')
+        return False
+    if not verify_announcement(nav.capture, classifier, frame, view, nav._stopping, nav):
+        return False
+    if state:
+        reserve_return_notice(checkpoint, state['id'], view)
+    elif checkpoint is not None and checkpoint.load() is not None:
+        return False
+    if nav._stopping():
+        return False
+    # A loading frame or a second announcement cannot rearm the first.
+    closed.add(view.name)
+    logger.info('Verified {} announcement on two captures, closing once', view.name)
+    nav.input.tap(*view.point, jitter=0)
     return True
 
 
@@ -55,12 +105,12 @@ def recover_optional_update(nav, frame):
     """Android Back dismisses this specific offer without entering the store."""
     from coc_bot.vision.notices import optional_update_visible
     if not optional_update_visible(frame):
-        nav.__dict__.pop('_update_back_sent', None)
         return False
     if nav._stopping() or nav.__dict__.get('_update_back_sent'):
         return False
     fresh = nav.capture.screenshot()
-    if (nav._stopping() or not optional_update_visible(fresh) or fresh.shape != frame.shape
+    if (nav._stopping() or not fresh_pair(nav.capture, frame, fresh)
+            or foreground(fresh, getattr(nav, 'classifier', None)).kind != 'update'
             or nav._stopping()):
         return False
     nav._update_back_sent = True
@@ -81,16 +131,23 @@ def recover_free_chest(nav,frame):
     return True
 
 
-def recover_reward_summary(nav,frame):
+def recover_reward_summary(nav, frame, *, confirmation=None):
     from coc_bot.vision.battle_menu import reward_continue_button
     from coc_bot.vision.notices import free_reward_skip_button,free_reward_skip_confirm_button,free_chest_skip_button,delivered_snack_button
     def button(image):
         return (delivered_snack_button(image) or free_reward_skip_confirm_button(image) or free_reward_skip_button(image)
                 or free_chest_skip_button(image,nav._stopping)
                 or reward_continue_button(image,stop_check=nav._stopping))
-    point=button(frame)
+    point = confirmation.point if confirmation else button(frame)
     if point is None or nav._stopping() or nav.__dict__.get('_resource_reward_taps',0)>=60:return False
-    if button(nav.capture.screenshot())!=point or nav._stopping():return False
+    fresh = nav.capture.screenshot()
+    if confirmation:
+        if (not fresh_pair(nav.capture, frame, fresh)
+                or foreground(fresh, getattr(nav, 'classifier', None)) != confirmation):
+            return False
+    elif button(fresh) != point:
+        return False
+    if nav._stopping():return False
     nav._resource_reward_taps=nav.__dict__.get('_resource_reward_taps',0)+1
     nav.__dict__.pop('_free_chest_taps', None)
     logger.info('Delivered reward summary — advancing before village verification')
@@ -98,16 +155,39 @@ def recover_reward_summary(nav,frame):
     return True
 
 
-def recover_home_overlay(nav, frame):
+def recover_foreground(nav, frame, view):
+    """A failed known action must never fall through to a background action.
+
+    None leaves specialized free reward and summary checks to the caller.
+    """
+    from coc_bot.vision.connection_dialog import recover_connection_error
+    if view.kind == 'reload':
+        return nav._dismiss_popup(frame) is not False
+    if view.kind == 'connection':
+        return recover_connection_error(nav, frame)
+    if view.kind == 'update':
+        return recover_optional_update(nav, frame)
+    if view.kind == 'confirmation':
+        if view.name == 'free_reward_skip':
+            return recover_reward_summary(nav, frame, confirmation=view)
+        report_popup(nav, frame, 'ambiguous')
+        return False
+    if view.kind == 'announcement':
+        return recover_home_announcement(nav, frame, view)
+    if view.kind == 'uncertain' and view.name == 'event_card':
+        # No generic claim, reward or dialogue actions on new announcement art.
+        report_popup(nav, frame)
+        return False
+    return None
+
+
+def recover_home_overlay(nav, frame, *, view=None):
     """Recover independently recognized, non-spending notices and summaries."""
     if not isinstance(frame,np.ndarray):return False
-    from coc_bot.vision.connection_dialog import recover_connection_error
-    if recover_connection_error(nav,frame):return True
-    reload = nav.classifier.find_reload_game_button(frame)
-    if isinstance(reload, tuple) and len(reload)==2:
-        return nav._dismiss_popup(frame) is not False
-    if recover_optional_update(nav, frame):return True
-    if recover_home_announcement(nav,frame):return True
+    view = view or foreground(frame, getattr(nav, 'classifier', None))
+    handled = recover_foreground(nav, frame, view)
+    if handled is not None:
+        return handled
     if recover_reward_summary(nav,frame):return True
     if recover_free_chest(nav,frame):return True
     if recover_home_bonus(nav,frame):return True
@@ -180,6 +260,8 @@ def recover_home_overlay(nav, frame):
     if title=='welcomebackchief' and okay=='okay' and not nav._stopping():
         nav.input.tap(round(frame.shape[1]*.511),round(frame.shape[0]*.835),jitter=0)
         return True
+    if view.blocked:
+        report_popup(nav, frame)
     return False
 
 
@@ -191,8 +273,11 @@ def ensure_home(nav, timeout=15):
         frame = nav.capture.screenshot()
         if nav._stopping():
             return False
-        if recover_home_overlay(nav,frame):
+        view = foreground(frame, nav.classifier)
+        if recover_home_overlay(nav,frame,view=view):
             observations = 0
+        elif view.blocked:
+            return False
         elif nav.classifier._clan_chat_anchor_visible(frame):
             nav.close_clan_chat(frame)
             observations = 0
@@ -203,6 +288,7 @@ def ensure_home(nav, timeout=15):
         elif home_build_control_visible(frame) and not nav.classifier.looks_like_blocking_popup(frame):
             observations += 1
             if observations >= 2:
+                destination_confirmed(nav)
                 return True
         else:
             observations = 0

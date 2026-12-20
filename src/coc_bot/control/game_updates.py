@@ -6,10 +6,12 @@ No source is trusted to bootstrap the signing identity of a fresh installation.
 from pathlib import Path
 from contextlib import contextmanager
 from email import message_from_string
+import hashlib
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from urllib.parse import urlsplit, urljoin
 from urllib.request import Request
 from coc_bot.runtime.processes import run_process
@@ -114,13 +116,57 @@ def download(opener, destination, report, cancel):
             raise ValueError("APK download was incomplete")
 
 
-def update_game(client, data_dir, report, cancel):
-    """Check latest, pin to installed certificate, back up, install without clearing data."""
+def wait_for_package(client, report, cancel, timeout=900):
+    """The new version can be visible for minutes before Android permits launch."""
+    deadline = time.monotonic() + timeout
+    announced = False
+    while True:
+        cancel()
+        # Filter on Android. A bare package dump can exceed the ADB timeout.
+        listing = client.run_shell(
+            'dumpsys package | grep -E "Frozen packages:|package=com.supercell.clashofclans, refCounts=|Loaded volumes:"',
+            timeout=30).stdout
+        if 'Loaded volumes:' not in listing:
+            raise RuntimeError("Android did not confirm the end of the Clash installation")
+        if f'package={PACKAGE}, refCounts=' not in listing:
+            return
+        if not announced:
+            report("Android is finishing the Clash installation")
+            announced = True
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Android still has Clash locked for installation. Retry startup after it finishes.")
+        for _ in range(5):
+            cancel()
+            time.sleep(1)
+
+
+def installed_apks(client):
     paths = client.run_shell("pm path " + PACKAGE).stdout.splitlines()
     installed_paths = [p.removeprefix("package:").strip() for p in paths if p.startswith("package:")]
     if not installed_paths or any(not re.fullmatch(r"/data/app/[A-Za-z0-9_./=+~-]+\.apk", p)
                                   for p in installed_paths):
         raise ValueError("Import a trusted Clash installation before using automatic updates")
+    return installed_paths
+
+
+def verify_installed_apk(client, candidate, cancel):
+    """Require the exact signed standalone APK before unattended resumption."""
+    paths = installed_apks(client)
+    if len(paths) != 1 or not paths[0].endswith('/base.apk'):
+        raise RuntimeError("Android did not report the expected standalone Clash installation")
+    digest = hashlib.sha256()
+    with candidate.open('rb') as stream:
+        while chunk := stream.read(1024 * 1024):
+            cancel()
+            digest.update(chunk)
+    observed = client.run_shell('sha256sum ' + paths[0], timeout=120).stdout.split()
+    if observed != [digest.hexdigest(), paths[0]]:
+        raise RuntimeError("Installed Clash does not match the verified download")
+
+
+def update_game(client, data_dir, report, cancel, *, before_install=None):
+    """Check latest, pin to installed certificate, back up, install without clearing data."""
+    installed_paths = installed_apks(client)
     state = client.run_shell("dumpsys package " + PACKAGE).stdout
     version = re.search(r"\bversionCode=(\d+)", state)
     name = re.search(r"\bversionName=([^\s]+)", state)
@@ -133,6 +179,8 @@ def update_game(client, data_dir, report, cancel):
         advertised = re.search(r"Clash(?:\+| |%20)of(?:\+| |%20)Clans_([0-9.]+)_",
                                response.headers.get("Content-Disposition", ""))
         if advertised and advertised[1] == name[1]:
+            if before_install is not None:
+                raise RuntimeError("The required Clash version is not yet available from the update source")
             return f"Clash {name[1]} is up to date"
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -144,6 +192,8 @@ def update_game(client, data_dir, report, cancel):
         download(opener, candidate, report, cancel)
         code, new_name = inspect_apk(candidate)
         if code <= int(version[1]):
+            if before_install is not None:
+                raise RuntimeError("No newer verified Clash version is available")
             return f"Clash {name[1]} is up to date (no downgrade installed)"
         cancel()
         report("Verifying Clash update signature")
@@ -167,6 +217,9 @@ def update_game(client, data_dir, report, cancel):
                 shutil.rmtree(backup)
             shutil.copytree(saved, backup)
         cancel()
+        if before_install is not None:
+            before_install()
+            cancel()
         report(f"Installing Clash {new_name}")
         install_error = None
         try:
@@ -178,10 +231,16 @@ def update_game(client, data_dir, report, cancel):
         except Exception as exc:
             cancel()
             install_error = exc
+        # After a timeout, Android may still be committing the new package.
+        # Never retry an install or launch the game against that lock.
+        wait_for_package(client, report, cancel)
         installed = client.run_shell("dumpsys package " + PACKAGE).stdout
         actual = re.search(r"\bversionCode=(\d+)", installed)
         if actual is None or int(actual[1]) != code:
             if install_error is not None:
                 raise install_error
             raise RuntimeError("Installed Clash version could not be confirmed")
+        if before_install is not None:
+            report("Verifying the installed Clash APK")
+            verify_installed_apk(client, candidate, cancel)
         return f"Updated Clash to {new_name} — check calibration after game UI changes"

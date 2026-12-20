@@ -42,6 +42,7 @@ class ControlService:
         self.settings_update = None
         self._settings_cancel = None
         self.platform = None
+        self.required_updates = None
         self.accounts = None
         from coc_bot.control.capture_recovery import CaptureRecovery
         self.capture_recovery = CaptureRecovery(self)
@@ -76,14 +77,17 @@ class ControlService:
             self.events.append("INFO", "Bot starting")
 
     def _start_bot(self, options):
+        kwargs = {}
+        if self.required_updates is not None and not options.dry_run:
+            kwargs['updates'] = self.required_updates
         if self.accounts:
             from coc_bot.accounts.rotation import RotationStore,AccountFleet
             if RotationStore(self.accounts.store).load()['enabled'] and not options.dry_run:
-                return self.controller.start(options,factory=lambda o:AccountFleet(self.accounts.store,o))
+                return self.controller.start(options,factory=lambda o:AccountFleet(self.accounts.store,o), **kwargs)
             if self.accounts.store.account():
                 from coc_bot.accounts.startup import ManagedAccountRun
-                return self.controller.start(options,factory=lambda o:ManagedAccountRun(self.accounts.store,o))
-        return self.controller.start(options)
+                return self.controller.start(options,factory=lambda o:ManagedAccountRun(self.accounts.store,o), **kwargs)
+        return self.controller.start(options, **kwargs)
 
     def stop(self):
         with self.lock:
@@ -110,6 +114,8 @@ class ControlService:
         )
         values = deepcopy(values)
         with self.lock:
+            if self.platform and self.platform.snapshot()['busy']:
+                raise BusyError("Wait for the Android task to finish before saving settings.")
             if self.accounts:self.accounts.store.require_ready()
             complete = validate_settings(values, expected_revision)
             if self.settings_update or self.manual_owner or any(
@@ -301,15 +307,20 @@ class ControlService:
                     "recovering": "Recovering", "layouts":"Arranging layout",
                     "upgrading":"Checking upgrades","builder_base":"Visiting Builder Base"}.get(phase)
                 from coc_bot.accounts.rotation import AccountFleet
-                if isinstance(bot,AccountFleet) and bot.activity.startswith('Switching to '):
+                if isinstance(bot,AccountFleet) and bot.activity.startswith(('Switching to ', 'Waiting to verify switch to ')):
                     activity=bot.activity
+                if self.platform and self.platform.snapshot()['stage'] == 'updating_game':
+                    activity = 'Updating Clash'
             from coc_bot.config import load_config
             from coc_bot.control.resource_status import resource_status
             config=(getattr(bot,'config',None) if bot is not None and state['active'] else None) or load_config()
             farming=resource_status(config)
+            intent = self.accounts.store.load().get('pending') if self.accounts else None
             return state | {"operation": self.operation, "result": self.result,
+                            "required_update": self.required_updates.notice if self.required_updates else None,
                             "account": self.accounts.store.account() if self.accounts else None,
-                            "account_pending": bool(self.accounts and self.accounts.store.load().get('pending')),
+                            "account_pending": bool(intent),
+                            "switch_pending": bool(intent and intent.get('kind') == 'switch'),
                             # Inert compatibility fields for already-open older clients.
                             "timers": {"farm_seconds": None, "break_seconds": None},
                             "resource_farming": farming,

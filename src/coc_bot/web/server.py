@@ -130,7 +130,9 @@ def create_app(service=None, auth_path=None, origins=None, secure_cookie=False,
         import os
         if os.environ.get("COC_HOST_SOCKET") and scope is None:
             from coc_bot.control.platform import Platform
+            from coc_bot.control.required_updates import RequiredUpdates
             service.platform = Platform()
+            service.required_updates = RequiredUpdates(service)
             from coc_bot.adb.capture_coordinator import set_failure_listener
             set_failure_listener(service.capture_recovery.request)
             service.platform.start()

@@ -167,6 +167,9 @@ def recover_foreground(nav, frame, view):
         return recover_connection_error(nav, frame)
     if view.kind == 'update':
         return recover_optional_update(nav, frame)
+    if view.kind == 'required_update':
+        # Only the device owner can update the app. Never Back through it.
+        return False
     if view.kind == 'confirmation':
         if view.name == 'free_reward_skip':
             return recover_reward_summary(nav, frame, confirmation=view)

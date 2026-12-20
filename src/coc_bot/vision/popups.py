@@ -15,12 +15,13 @@ from coc_bot.vision.connection_dialog import connection_retry_button
 from coc_bot.vision.idle_dialog import IdleDialogDetector
 from coc_bot.vision.notices import (
     _reference, dimmed_home_popup, free_reward_skip_confirm_button, home_announcement, optional_update_visible,
+    required_update_visible,
 )
 
 
 @dataclass(frozen=True)
 class Foreground:
-    kind: Literal['clear', 'reload', 'connection', 'update', 'confirmation', 'announcement', 'uncertain']
+    kind: Literal['clear', 'reload', 'connection', 'update', 'required_update', 'confirmation', 'announcement', 'uncertain']
     name: str = ''
     point: tuple[int, int] | None = None
 
@@ -128,6 +129,8 @@ def foreground(frame, classifier=None) -> Foreground:
 
 def _inspect(frame, classifier):
     """First refusal goes to Android. Never return coordinates from beneath it."""
+    if required_update_visible(frame):
+        return Foreground('required_update')
     idle = (classifier.find_reload_game_button(frame) if classifier is not None
             else IdleDialogDetector().detect(frame))
     if isinstance(idle, tuple) and len(idle) == 2:
@@ -174,7 +177,7 @@ def review_proposal(frame):
     """Suggest an X on a saved screenshot only. Reject competing matches."""
     panel = announcement_panel(frame)
     if (panel is None or prompt_layout(frame) or IdleDialogDetector().detect(frame)
-            or connection_retry_button(frame) or optional_update_visible(frame)):
+            or connection_retry_button(frame) or optional_update_visible(frame) or required_update_visible(frame)):
         return None
     _, top, right, _ = panel
     image = cv2.resize(frame, (1853, 1048))

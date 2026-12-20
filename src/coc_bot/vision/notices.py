@@ -307,6 +307,42 @@ def same_home_popup(first, second):
     return same_panel(panel_stamp(first), second)
 
 
+def required_update_visible(frame):
+    """Clash's Update-only system dialog over Loading. Never supply a tap."""
+    if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3
+            or frame.dtype != np.uint8 or frame.shape[0] < 480):
+        return False
+    h, w = frame.shape[:2]
+    if not 1.70 < w / h < 1.84:
+        return False
+    # Cheap rejection on normal captures. Even the first probe runs on the
+    # full-size native frame, never on a compressed dashboard preview.
+    if not 19 <= frame[h // 2, w // 2, 1] <= 37:
+        return False
+    card = _reference('required_update')
+    loading = _reference('required_update_loading')
+    if card is None or loading is None:
+        return False
+    image = frame if (w, h) == (1853, 1048) else cv2.resize(frame, (1853, 1048))
+    # Independently verify the heading, message and sole action. Reject an
+    # extra dismissal/payment control anywhere else on the dark sheet.
+    roi = image[390:594, 512:1340]
+    score = cv2.matchTemplate(roi, card, cv2.TM_CCOEFF_NORMED)
+    _, peak, _, (x, y) = cv2.minMaxLoc(score)
+    if peak < .89:
+        return False
+    seen = roi[y:y+card.shape[0], x:x+card.shape[1]]
+    for t, b, r in ((4, 42, 219), (45, 78, 430), (119, 152, 74)):
+        if cv2.matchTemplate(seen[t:b, :r], card[t:b, :r], cv2.TM_CCOEFF_NORMED)[0, 0] < .87:
+            return False
+    if (seen[85:, 80:].max() > 65 or seen[:, 434:].max() > 65
+            or cv2.absdiff(seen, card).mean() > 5):
+        return False
+    # The optional village offer and a plain boot screen both fail here.
+    word = cv2.matchTemplate(image[846:933, 800:1054], loading, cv2.TM_CCOEFF_NORMED)
+    return bool(word.max() >= .84)
+
+
 def optional_update_visible(frame):
     """The dismissible Update Available offer over Home, never the required update at boot."""
     if not dimmed_home_popup(frame):

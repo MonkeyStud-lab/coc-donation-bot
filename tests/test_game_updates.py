@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -93,6 +94,8 @@ class UpdateTests(unittest.TestCase):
             "Content-Disposition": 'attachment; filename="Clash+of+Clans_1.0_APKPure.apk"'}
         with patch.object(updates, "build_opener", return_value=opener), patch.object(updates, "download") as download:
             self.assertIn("up to date", updates.update_game(client, Path("unused"), lambda _: None, lambda: None))
+            with self.assertRaisesRegex(RuntimeError, 'not yet available'):
+                updates.update_game(self.client(), Path("unused"), lambda _: None, lambda: None, before_install=MagicMock())
         download.assert_not_called()
         client.run.assert_not_called()
 
@@ -102,21 +105,59 @@ class UpdateTests(unittest.TestCase):
     def test_committed_update_is_confirmed_when_installer_response_times_out(self):
         self.verified_update(timeout=True)
 
+    def test_unattended_install_confirms_exact_bytes_after_android_unlocks(self):
+        self.verified_update(timeout=True, mandatory=True)
+
+    def test_unattended_install_refuses_mismatched_installed_bytes(self):
+        self.verified_update(mandatory=True, mismatch=True)
+
+    def test_installed_path_must_be_a_single_valid_base_apk(self):
+        for listing in ('package:/data/app/one/base.apk\npackage:/data/app/one/split.apk',
+                        'package:/data/app/one/other.apk', 'package:/data/app/one/base;echo.apk'):
+            client = MagicMock()
+            client.run_shell.return_value.stdout = listing
+            with self.assertRaises((RuntimeError, ValueError)):
+                updates.verify_installed_apk(client, None, lambda: None)
+            client.run_shell.assert_called_once_with('pm path ' + updates.PACKAGE)
+
     def test_failed_install_keeps_backup_and_is_not_reported_as_updated(self):
         self.verified_update(timeout=True, committed=False)
 
-    def verified_update(self, timeout=False, committed=True):
+    def test_android_can_publish_the_version_before_releasing_the_package(self):
+        client = MagicMock()
+        frozen = SimpleNamespace(stdout="Frozen packages:\n  package=com.supercell.clashofclans, refCounts=1\nLoaded volumes:")
+        client.run_shell.side_effect = [frozen, frozen, SimpleNamespace(stdout="Loaded volumes:")]
+        report, cancel = MagicMock(), MagicMock()
+        with patch.object(updates.time, 'sleep'):
+            updates.wait_for_package(client, report, cancel)
+        self.assertEqual(client.run_shell.call_count, 3)
+        report.assert_called_once()
+        client.run_shell.side_effect = [frozen, SimpleNamespace(stdout="")]
+        with self.assertRaisesRegex(RuntimeError, 'locked'):
+            updates.wait_for_package(client, report, cancel, timeout=0)
+        with self.assertRaisesRegex(RuntimeError, 'did not confirm'):
+            updates.wait_for_package(client, report, cancel)
+        with self.assertRaisesRegex(RuntimeError, 'Stop'):
+            updates.wait_for_package(client, report, MagicMock(side_effect=RuntimeError('Stop')))
+
+    def verified_update(self, timeout=False, committed=True, mandatory=False, mismatch=False):
         client = self.client()
+        digest = hashlib.sha256(b"other-apk" if mismatch else b"new-apk").hexdigest()
+        check = MagicMock()
         client.run_shell.side_effect = [SimpleNamespace(stdout="package:/data/app/trusted/base.apk\n"),
             SimpleNamespace(stdout="versionCode=1 versionName=1.0\n"),
+            SimpleNamespace(stdout="Loaded volumes:"),
             SimpleNamespace(stdout="versionCode=2 versionName=2.0\n" if committed else
-                            "versionCode=1 versionName=1.0\n")]
+                            "versionCode=1 versionName=1.0\n"),
+            SimpleNamespace(stdout="package:/data/app/replaced/base.apk\n"),
+            SimpleNamespace(stdout=f"{digest}  /data/app/replaced/base.apk\n")]
         calls = []
         def run(args, **kwargs):
             calls.append(args[0])
             if args[0] == "pull":
                 Path(args[2]).write_bytes(b"old-apk")
             if args[0] == "install":
+                self.assertEqual(check.call_count, int(mandatory))
                 self.assertEqual(args[1:3], ["--no-streaming", "-r"])
                 self.assertTrue((root / "game-update-backup/part-00.apk").exists())
                 self.assertTrue(backup.called)
@@ -136,10 +177,18 @@ class UpdateTests(unittest.TestCase):
                     patch.object(updates, "signer", return_value={"a"}), \
                     patch.object(updates.shutil, "disk_usage", return_value=SimpleNamespace(free=10**10)), \
                     patch.dict("sys.modules", {"coc_bot.control.backups": SimpleNamespace(create_backup=backup)}):
-                if committed:
-                    self.assertIn("Updated Clash to 2.0", updates.update_game(client, root, lambda _: None, lambda: None))
+                def install():
+                    return updates.update_game(client, root, lambda _: None, lambda: None,
+                                               before_install=check if mandatory else None)
+                if mismatch:
+                    with self.assertRaisesRegex(RuntimeError, "does not match"):
+                        install()
+                elif committed:
+                    self.assertIn("Updated Clash to 2.0", install())
                 else:
                     with self.assertRaises(TimeoutError):
-                        updates.update_game(client, root, lambda _: None, lambda: None)
+                        install()
+                if mandatory:
+                    client.run_shell.assert_called_with('sha256sum /data/app/replaced/base.apk', timeout=120)
             self.assertEqual((root / "calibrated.yaml").read_text(), "unchanged")
         self.assertEqual(calls, ["pull", "pull", "install"])

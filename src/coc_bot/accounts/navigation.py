@@ -355,6 +355,8 @@ class AccountNavigator:
         view = view or foreground(frame, self.session.navigator.classifier)
         if not view.blocked:
             return False
+        if view.kind == 'required_update':
+            raise PopupBlocked('Clash requires an update before the saved account can be verified.')
         if (self._popup_relaunched or not (profiles or self.allow_popup_restart)
                 or view.kind != 'uncertain' or not dimmed_home_popup(frame)):
             from coc_bot.progression.home import report_popup
@@ -439,6 +441,8 @@ class AccountNavigator:
         since = getattr(self, '_loading_since', None)
         if since is None or cv2.absdiff(stamp, self._loading_stamp).mean() > 2:
             self._loading_since, self._loading_stamp = now, stamp
+        elif now - since >= 180 and getattr(self, '_loading_relaunched', False):
+            raise PopupBlocked('Clash is still on the same loading screen after relaunch. Check for a required update.')
         elif now - since >= 45 and not getattr(self, '_loading_relaunched', False):
             fresh = self.frame()
             if (classifier._template_visible(fresh, 'loading') is True
@@ -446,6 +450,7 @@ class AccountNavigator:
                     and self.switch_restart_safe()):
                 self.check()
                 self._loading_relaunched = True
+                self._loading_since = None
                 logger.warning('Saved account loading screen unchanged for 45s; relaunching Clash once')
                 self.session.app.force_stop()
                 self.check()

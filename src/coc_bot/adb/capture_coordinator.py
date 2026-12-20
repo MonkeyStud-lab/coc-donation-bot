@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import time
 import inspect
+from contextvars import ContextVar
 from functools import wraps
 
 _guard = threading.Lock()
@@ -11,6 +12,9 @@ _locks: dict[str, threading.Lock] = {}
 _frames: dict[str, tuple[object, float]] = {}
 _failures: dict[str, int] = {}
 _failure_listener = None
+# Only the running bot observes its own native screenshots. Web previews,
+# diagnostic jobs and compressed battle observations never trigger updates.
+native_observer = ContextVar('native_observer', default=None)
 
 
 def set_failure_listener(listener):
@@ -65,7 +69,7 @@ def serialized_capture(method):
                 raise AdbError("Screenshot owner is busy; capture budget exhausted")
         try:
             self._deadline = deadline
-            return method(self, *args, **kwargs)
+            frame = method(self, *args, **kwargs)
         except AdbStopped:
             raise
         except AdbError:
@@ -77,4 +81,14 @@ def serialized_capture(method):
         finally:
             self._deadline = None
             lock.release()
+        observer = native_observer.get()
+        if method.__name__ == 'screenshot' and observer is not None:
+            # A confirmation may take a second screenshot. Release the device
+            # capture lock first, and never re-enter the observer recursively.
+            token = native_observer.set(None)
+            try:
+                return observer(self, frame)
+            finally:
+                native_observer.reset(token)
+        return frame
     return capture

@@ -271,10 +271,40 @@ older controller against newer data.
 ## Updating Clash
 
 After a trusted initial installation, managed runtime startup checks for a newer
-Clash APK. To request a check immediately, Stop/release manual control and choose
-**Diagnostics → Update Clash**. Progress appears in runtime status; automation
-stays stopped. Set `COC_AUTO_UPDATE_GAME=0` to disable startup checks; the explicit
-button remains available.
+Clash APK. Set `COC_AUTO_UPDATE_GAME=0` to disable startup checks. For a manual
+check, stop the bot, release manual control and choose **Tools → System →
+Update Clash**. A manual update leaves the worker stopped.
+
+### Required updates during a run
+
+Set `COC_AUTO_UPDATE_REQUIRED=1` on the bot service and recreate the container to
+allow the running managed bot to handle mandatory updates. This is independent
+of the startup check. The default is `0`, which alerts and pauses for review.
+The dashboard shows progress, success or a reason the update needs attention.
+The latest notice survives a restart in `data/runtime/required-update.json`.
+Dismissal applies to that notice in the current browser. No external messages
+are sent.
+
+The running bot checks for the English **Update**-only dialog over Loading on
+two independent native screenshots. The optional offer in the village keeps
+its own dismissal flow. Preview, practice, manual control and diagnostic
+captures cannot request an installation. A stuck saved switch can relaunch
+Clash once. If the same loading image remains for another three minutes, the
+worker stops for review. An unrecognized loading image cannot start an install.
+
+The worker releases its old session, checks for unfinished actions on every
+profile and rechecks the foreground game and prompt under exclusive device
+ownership. It backs up all registered profiles before installation and checks
+again just before it proceeds. After Android releases its installation lock,
+the installed version and APK bytes must match the signed download. The bot
+reopens Clash and runs normal account verification, preserving a pending
+switch. **Stop** cancels automatic resumption. An unresolved action, changed
+screen, failed check or repeated prompt leaves a dashboard alert. Only one
+automatic attempt per hour is allowed, including across container restarts.
+Check the installed version and use **Retry startup** or **Update Clash** as
+appropriate before starting the bot again.
+
+### Source and backups
 
 The current implementation uses APKPure's direct HTTPS endpoint and an allowlisted
 CDN. This is a third-party source, not a Supercell distribution service. The

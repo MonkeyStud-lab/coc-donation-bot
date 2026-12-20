@@ -114,8 +114,8 @@ class BotController:
                 failed_account=self._failed_account,
             )
 
-    def start(self, options: RunOptions = RunOptions(), *, factory=None) -> bool:
-        return self._start(factory or self._factory, options)
+    def start(self, options: RunOptions = RunOptions(), *, factory=None, updates=None) -> bool:
+        return self._start(factory or self._factory, options, updates)
 
     def new_controller(self):
         """Use the same injected worker implementation with independent state."""
@@ -125,7 +125,7 @@ class BotController:
         """Use the same owner and priority Stop for a one-shot device job."""
         return self._start(factory, RunOptions())
 
-    def _start(self, factory: Callable[[RunOptions], BotRunner], options: RunOptions) -> bool:
+    def _start(self, factory: Callable[[RunOptions], BotRunner], options: RunOptions, updates=None) -> bool:
         with self._lock:
             if self._closing or self._active_locked():
                 return False
@@ -139,7 +139,7 @@ class BotController:
             self._failed_account = None
             self._state = RunState.STARTING
             self._thread = threading.Thread(
-                target=copy_context().run, args=(self._work, options, factory),
+                target=copy_context().run, args=(self._work, options, factory, updates),
                 name="donation-bot", daemon=True
             )
             try:
@@ -193,21 +193,27 @@ class BotController:
             return not worker.is_alive()
         return True
 
-    def _work(self, options: RunOptions, factory: Callable[[RunOptions], BotRunner]) -> None:
+    def _work(self, options: RunOptions, factory: Callable[[RunOptions], BotRunner], updates=None) -> None:
         try:
-            bot = factory(options)
-            with self._lock:
-                self._bot = bot
-                canceled = self._cancel.is_set()
-                self._state = RunState.STOPPING if canceled else RunState.RUNNING
-                if self._finish_action and not canceled:
-                    bot.request_stop_after_action()
-            if canceled:
-                bot.request_stop()
-            else:
-                # Stop arriving here sets the real bot's stop flag before or
-                # during run(). The existing engine owns its cancellation checks.
-                bot.run()
+            while True:
+                bot = factory(options)
+                with self._lock:
+                    self._bot = bot
+                    canceled = self._cancel.is_set()
+                    self._state = RunState.STOPPING if canceled else RunState.RUNNING
+                    if self._finish_action and not canceled:
+                        bot.request_stop_after_action()
+                if canceled:
+                    bot.request_stop()
+                    break
+                if updates is None:
+                    bot.run()
+                    break
+                # A verified update invalidates the old runner's page and
+                # identity proofs. Re-enter normal startup under the same
+                # controller generation, retaining Stop and the saved switch.
+                if not updates.run(bot) or self._cancel.is_set() or self._finish_action:
+                    break
         except Exception as exc:
             from coc_bot.adb.client import AdbStopped
             report=False

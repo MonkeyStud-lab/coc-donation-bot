@@ -33,6 +33,7 @@ services:
       COC_HOST_SOCKET: /host-runtime/host.sock
       COC_BOT_HOME: /profile
       COC_AUTO_UPDATE_GAME: ${COC_AUTO_UPDATE_GAME:-1}
+      COC_AUTO_UPDATE_REQUIRED: ${COC_AUTO_UPDATE_REQUIRED:-0}
     volumes:
       - /DATA/AppData/coc-bot/profile:/profile
       - /run/coc-waydroid:/host-runtime:ro

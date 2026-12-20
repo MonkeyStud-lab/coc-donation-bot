@@ -174,9 +174,12 @@ Suggested entries without spending. **Start recommended upgrade** is separate
 and requires fresh checks. Automatic categories are disabled by default; enable
 in Settings only after reviewing reserves and exclusions. See [upgrades](UPGRADES.md).
 
-Managed CasaOS installations also expose **Update Clash**. Stop the bot and release
-manual input before using it. It is an APK update, not a calibration repair. See
-[game updates](CASAOS_PACKAGE.md#updating-clash).
+The managed CasaOS dashboard shows a notice on every page when the running bot
+verifies a mandatory Clash update. Progress changes to a success notice or an
+alert with the reason for pausing. Dismissing a notice only hides that occurrence
+in this browser. To check manually, stop the bot, release manual input and select
+**Tools → System → Update Clash**. See [game updates](CASAOS_PACKAGE.md#updating-clash)
+to enable automatic installation and return to normal account verification.
 
 ## Prepare screens from the browser
 

@@ -12,7 +12,8 @@ import './harbor.css';
 import './popup-review.css';
 
 type Status = {active:boolean; state:string; operation:string|null; activity:string|null; result:any; error:string|null; failed_at?:number|null; failed_account?:string|null;
-  account?:{id:string;nickname:string;tag:string};account_pending?:boolean;
+  account?:{id:string;nickname:string;tag:string};account_pending?:boolean;switch_pending?:boolean;
+  required_update?:{stage:'installing'|'blocked'|'updated';message:string;at:number}|null;
   manual_control:boolean;settings_update:string|null;
   resource_farming?:ResourceStatus;
   platform:{stage:string;message:string;ready:boolean;busy:boolean;error:string|null;game_update?:string|null}|null};
@@ -87,6 +88,9 @@ function App(){
   const [live,setLive]=useState(false);
   const [libraryTab,setLibraryTab]=useState('Calibrations'),[toolGroup,setToolGroup]=useState('Upgrades');
   const [popupRefresh,setPopupRefresh]=useState(0);
+  const [dismissedUpdate,setDismissedUpdate]=useState(()=>{
+    try{return localStorage.getItem('dismissedClashUpdate')}catch{return null}
+  });
   const [captureIntent,setCaptureIntent]=useState<Part|null>(null);
   const pendingCapture=useRef(false),logEnd=useRef<HTMLDivElement>(null);
   function acceptSession(x:{csrf:string;password_required:boolean}){
@@ -197,6 +201,9 @@ function App(){
     (['int','float'].includes(f.kind)?Number(values[f.key])!==Number(settings.values[f.key]):values[f.key]!==settings.values[f.key]))??false;
   const canStop=!!(status?.active||status?.manual_control||status?.settings_update||savingSettings||status?.platform?.busy);
   const locked=!!status?.active||!!status?.manual_control||!!status?.settings_update||!!status?.platform?.busy||busy||!online||accountChanged;
+  const update=status?.required_update?.message&&String(status.required_update.at)!==dismissedUpdate?status.required_update:null;
+  const updateProgress=update?.stage==='installing'&&status?.platform?.stage==='updating_game';
+  const updateError=update?.stage==='blocked'&&status?.platform?.error===update.message;
   const part=setupSteps.flatMap(s=>s.parts).find(p=>p.key===selected)||setupSteps[0]?.parts[0];
   async function save(){
     const version=draftVersion.current;
@@ -257,8 +264,20 @@ function App(){
       <button className="live-button" aria-label="Live view" disabled={!online} onClick={()=>setLive(true)}><Icon name="video" size={18}/><span>Live view</span></button>
     </div></header>
     {notice&&<div className="notice" role="status"><span>{notice}</span><button className="icon-button" aria-label="Dismiss message" onClick={()=>setNotice('')}><Icon name="close" size={17}/></button></div>}
-    {status?.account_pending&&page!=='Accounts'&&<div className="notice">Finish account setup before starting automation.<button onClick={()=>navigate('Accounts')}>Accounts</button></div>}
-    {status?.platform&&!status.platform.ready&&<div className="notice" role="status">{status.platform.message}
+    {update&&
+      <div className={'notice update-notice '+update.stage} role={update.stage==='blocked'?'alert':'status'}>
+        <span><strong>{update.stage==='updated'?'Clash updated':update.stage==='blocked'?'Update needs attention':'Required Clash update'}</strong>
+          {' · '}{new Date(update.at*1000).toLocaleString()}<br/>{updateProgress?status.platform?.message:update.message}</span>
+        {update.stage==='blocked'&&!(page==='Diagnostics'&&toolGroup==='System')&&
+          <button onClick={()=>{setToolGroup('System');navigate('Diagnostics')}}>Open tools</button>}
+        {updateError&&<button disabled={locked} onClick={()=>command('runtime/retry')}>Retry startup</button>}
+        {update.stage!=='installing'&&<button className="icon-button" aria-label="Dismiss update alert" onClick={()=>{
+          const id=String(update.at);setDismissedUpdate(id);
+          try{localStorage.setItem('dismissedClashUpdate',id)}catch{/* Private browsing may block storage. */}
+        }}><Icon name="close" size={17}/></button>}
+      </div>}
+    {status?.account_pending&&page!=='Accounts'&&<div className="notice">{status.switch_pending?'Account switch pending. The previous account stays on record until verification.':'Finish account setup before starting automation.'}<button onClick={()=>navigate('Accounts')}>Accounts</button></div>}
+    {status?.platform&&!status.platform.ready&&!updateProgress&&!updateError&&<div className="notice" role="status">{status.platform.message}
       {!status.platform.busy&&<button disabled={locked} onClick={()=>command('runtime/retry')}>Retry startup</button>}
       {status.platform.stage==='needs_game'&&<label className="upload">Import Clash APK archive
         <input type="file" accept=".zip" disabled={locked} onChange={e=>{
@@ -276,7 +295,7 @@ function App(){
         <button disabled={!online||busy||status?.manual_control||!!(status?.platform&&!status.platform.ready)||
           (status?.active&&(status.operation!=='bot'||status.state!=='running'))}
           onClick={()=>attempt(()=>api('farm','POST'))}><Icon name="swords" size={17}/>Farm now</button></div>
-      {status?.error&&<div className="run-error" role="alert"><Icon name="info" size={17}/><span>{status.operation==='bot'&&status.failed_at&&<strong>{(status.failed_account && status.failed_account===status.account?.tag ? status.account.nickname : status.failed_account)||'Bot'} stopped {new Date(status.failed_at*1000).toLocaleString()}. </strong>}{status.error}</span></div>}</section>
+      {status?.error&&status.error!==update?.message&&<div className="run-error" role="alert"><Icon name="info" size={17}/><span>{status.operation==='bot'&&status.failed_at&&<strong>{(status.failed_account && status.failed_account===status.account?.tag ? status.account.nickname : status.failed_account)||'Bot'} stopped {new Date(status.failed_at*1000).toLocaleString()}. </strong>}{status.error}</span></div>}</section>
       <div className="dashboard-grid">{[resourcePanel,activityPanel]}</div>
     </>}
     {page==='Accounts'&&<Accounts api={api} locked={locked} result={status?.result} operation={status?.operation||null}

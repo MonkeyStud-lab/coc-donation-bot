@@ -39,6 +39,34 @@ class RetentionTests(TestCase):
         self.assertEqual(result['removed_groups'],2)
         self.assertFalse(paths[0][0].exists());self.assertTrue(paths[4][0].exists())
 
+    def test_survey_zoom_and_edge_reports_age_out_as_a_unit(self):
+        groups = [self.group(i, at=i+1) for i in range(5)]
+        for i, paths in enumerate(groups):
+            for name in ('zoom-before-0.png', 'zoom-after-0.png', 'zoom-0.json',
+                         'compact-previous.png', 'compact-reference.png', 'compact.json',
+                         'local-edge.json', 'outer-ring.json'):
+                report = paths[0].parent/name
+                report.write_bytes(b'generated')
+                os.utime(report, (i+1, i+1))
+                paths.append(report)
+        preview = prune_attack_diagnostics(self.root, now=self.now, dry_run=True)
+        self.assertEqual(preview['removed_groups'], 2)
+        self.assertEqual(preview['removed_bytes'], sum(p.stat().st_size for g in groups[:2] for p in g))
+        self.assertEqual(prune_attack_diagnostics(self.root, now=self.now), preview)
+        self.assertTrue(all(not g[0].parent.exists() for g in groups[:2]))
+        self.assertTrue(all(p.exists() for g in groups[2:] for p in g))
+
+    def test_survey_rules_do_not_cover_custom_files_or_other_families(self):
+        for i, (family, name) in enumerate((('attack-surveys', 'compact-review.json'),
+                                            ('attack-surveys', 'zoom-0.png'),
+                                            ('attack-v2', 'zoom-before-0.png'))):
+            extra = self.group(i, family=family)[0].parent/name
+            extra.write_bytes(b'keep')
+            os.utime(extra, (1, 1))
+        result = prune_attack_diagnostics(self.root, policy=RetentionPolicy(keep_recent=0), now=self.now)
+        self.assertEqual(result['removed_groups'], 0)
+        self.assertEqual(result['remaining_groups'], 0)
+
     def test_pending_marker_preserves_even_old_evidence(self):
         for i in range(5):self.group(i)
         marker=self.root/'attack-planner/attack-pending.json';marker.parent.mkdir();marker.write_text('corrupt')

@@ -12,6 +12,20 @@ from loguru import logger
 
 UUID = re.compile(r'^[a-f0-9]{32}$')
 EXECUTION = re.compile(r'^([a-f0-9]{32})(?:\.jsonl|\.(?:before|after|blocked|selection|failed)\.png)$')
+ATTACK_REPORT = r'(?:reference|before|after|mosaic|overlay|view-\d+)\.(?:png|json)|camera\.json'
+REPORTS = {
+    'attack-v2': re.compile(ATTACK_REPORT),
+    'attack-surveys': re.compile(
+        ATTACK_REPORT + r'|zoom-(?:before|after)-\d+\.png|zoom-\d+\.json'
+        r'|compact-(?:previous|reference)\.png|(?:compact|local-edge|outer-ring)\.json'),
+    'builder-base': re.compile(
+        r'\d{3}-(?:boat-not-found|battle-results|stage-view|unsupported-army|deployment-confirmed|'
+        r'verification-failed|slot-\d+-attempt-\d+)\.png'),
+}
+
+
+def _linked(path):
+    return path.is_symlink() or (hasattr(path, 'is_junction') and path.is_junction())
 
 
 @dataclass(frozen=True)
@@ -39,7 +53,7 @@ def prune_attack_diagnostics(data_dir, *, policy=RetentionPolicy(), now=None, dr
             builder_pending = bool(json.loads(builder_marker.read_text(encoding='utf-8')).get('phase'))
         except (OSError, ValueError, AttributeError):
             builder_pending = True
-    if (root.is_symlink() or debug.is_symlink() or
+    if (_linked(root) or _linked(debug) or
             builder_pending or
             (root/'attack-planner/attack-pending.json').exists() or
             (root/'attack-planner/camera-pending.json').exists()):
@@ -49,7 +63,7 @@ def prune_attack_diagnostics(data_dir, *, policy=RetentionPolicy(), now=None, dr
     try:
         for family in ('attack-surveys', 'attack-v2', 'attack-executions', 'builder-base'):
             folder = debug/family
-            if folder.is_symlink() or not folder.is_dir():
+            if _linked(folder) or not folder.is_dir():
                 continue
             if family == 'attack-executions':
                 by_id = {}
@@ -61,16 +75,13 @@ def prune_attack_diagnostics(data_dir, *, policy=RetentionPolicy(), now=None, dr
             else:
                 items = []
                 for directory in folder.iterdir():
-                    if not UUID.fullmatch(directory.name) or directory.is_symlink() or not directory.is_dir():
+                    if not UUID.fullmatch(directory.name) or _linked(directory) or not directory.is_dir():
                         continue
                     children = list(directory.iterdir())
                     # Only flat generated reports; never recurse into an
                     # unexpected directory, junction, symlink or retained copy.
-                    pattern = (r'\d{3}-(?:boat-not-found|battle-results|stage-view|unsupported-army|deployment-confirmed|verification-failed|slot-\d+-attempt-\d+)\.png'
-                               if family == 'builder-base' else
-                               r'(?:reference|before|after|mosaic|overlay|view-\d+)\.(?:png|json)|camera\.json')
                     if all(p.is_file() and not p.is_symlink() and
-                           re.fullmatch(pattern, p.name)
+                           REPORTS[family].fullmatch(p.name)
                            for p in children):
                         items.append((directory, children))
             for directory, paths in items:

@@ -376,12 +376,13 @@ This recovers work when the controller starts again; it does not automatically
 restart a stopped bot process. Existing Docker restart policy remains unchanged.
 Malformed camera references and unknown menus can still require manual help.
 
-Generated diagnostic evidence under `data/debug/attack-surveys`,
-`attack-executions` and `attack-v2` is cleaned between operations: older than seven
-days, above 1 GiB combined, or above 40 evidence groups. The newest three groups
+Each profile cleans generated evidence in the debug folders `attack-surveys`,
+`attack-executions`, `attack-v2` and `builder-base` between operations. Cleanup
+applies after seven days, above 1 GiB combined, or above 40 groups. The newest three groups
 in each category are protected, making the limits soft if those alone exceed the
-budget. Entire survey/execution groups are removed together. Any pending attack
-or camera recovery suspends cleanup. Calibration, backups, learned portraits,
+budget. Survey groups include zoom captures, compact views and edge reports.
+Unknown files protect their entire survey folder. A pending attack, camera or
+Builder Base recovery suspends cleanup. Calibration, backups, learned portraits,
 saved routines, reviewed observations, labeled datasets and screenshot collection
 are excluded. Collection keeps its separate configured storage policy.
 

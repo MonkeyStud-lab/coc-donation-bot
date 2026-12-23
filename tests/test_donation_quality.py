@@ -3,6 +3,41 @@ from unittest.mock import Mock
 from coc_bot.donation.quality import COMPOSITIONS,HOUSING,composition
 
 class QualityTests(unittest.TestCase):
+    def test_horizontal_housing_counters_are_scoped_to_one_request(self):
+        from pathlib import Path
+        import cv2
+        from coc_bot.donation.capacity_parser import RequestCapacity, RequestCapacityParser
+        from coc_bot.vision.matcher import MatchResult
+        root = Path(__file__).parent/'fixtures/requests'
+        reader = RequestCapacityParser.__new__(RequestCapacityParser)
+        button = MatchResult(468, 832, .99, 164, 56)
+        frame = cv2.imread(str(root/'donor-chat-request.png'))
+        for fast in (False, True):
+            self.assertEqual(reader.parse(frame, button, fast=fast),
+                             RequestCapacity(50, 50, 2, 3, 0, 1))
+        # The only other card has a different amount already donated.
+        moved = frame.copy()
+        moved[423:499] = cv2.convertScaleAbs(cv2.imread(str(root/'specific-request.png'))[823:899], alpha=2)
+        upper = MatchResult(468, 430, .99, 164, 56)
+        self.assertEqual(reader._horizontal(moved, upper), RequestCapacity(50, 50, 0, 3, 0, 1))
+        self.assertEqual(reader._horizontal(moved, button), RequestCapacity(50, 50, 2, 3, 0, 1))
+        for x in (95, 143, 230, 289, 353, 408):
+            obscured = moved.copy()
+            obscured[827:895, x:x+26] = 0
+            self.assertIsNone(reader._horizontal(obscured, button))
+        self.assertIsNone(reader._horizontal(cv2.imread(str(root/'donor-chat-quiet.png')), button))
+
+    def test_single_bar_twenty_spaces_skips_neural_ocr(self):
+        from pathlib import Path
+        import cv2
+        from coc_bot.donation.capacity_parser import RequestCapacity, RequestCapacityParser
+        from coc_bot.vision.matcher import MatchResult
+        root = Path(__file__).parent/'fixtures/requests'
+        frame = cv2.convertScaleAbs(cv2.imread(str(root/'troop-only-open.png')), alpha=2)
+        reader = RequestCapacityParser.__new__(RequestCapacityParser)
+        self.assertEqual(reader.parse(frame, MatchResult(468, 819, .99, 164, 56)),
+                         RequestCapacity(20, 20, 0, 0, 0, 0))
+
     def test_every_castle_size_exactly_fits_without_excluded_troops(self):
         self.assertEqual(set(COMPOSITIONS),set(range(10,56,5)))
         for capacity,units in COMPOSITIONS.items():

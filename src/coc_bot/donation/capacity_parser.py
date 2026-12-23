@@ -178,24 +178,63 @@ class RequestCapacityParser:
         else:
             logger.debug("tesseract not found — EasyOCR only")
 
-    def parse(self, frame: np.ndarray, donate_button: MatchResult, *, fast=False) -> RequestCapacity | None:
-        # A level-one castle has one ten-space troop bar beside Donate.
-        # Anchor the fraction to its native troop icon and the matched card.
-        from coc_bot.donation.reinforcements import match
+    @staticmethod
+    def _fraction_on_bar(area):
+        """Require the same native glyphs at two foreground thresholds."""
         from coc_bot.progression.preparation import _capacity_area
-        h,w=frame.shape[:2]
-        cy=donate_button.center[1]
-        bounds=(.015,max(0,cy/h-.045),min(.20,donate_button.x/w),min(1,cy/h+.045))
-        if bounds[2]>bounds[0]:
-            icon=match(frame,'chat_troop',bounds)
-            if icon:
-                x,y,iw,ih=icon
-                area=frame[y:y+ih,x+iw:min(donate_button.x,x+iw+round(w*.10))]
-                if area.size:
-                    area=cv2.resize(area,None,fx=50/ih,fy=50/ih)
-                    troop=_capacity_area(area)
-                    if troop is not None and troop[1]==10:
-                        return self._from_donated_totals(troop,(0,0),(0,0))
+        if not area.size or area.shape[0] < 16:
+            return None
+        scale = 50 / area.shape[0]
+        area = cv2.resize(area, None, fx=scale, fy=scale)
+        hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+        values = []
+        for threshold in (130, 155, 180):
+            mask = cv2.inRange(hsv, (0, 0, threshold), (180, 75, 255))
+            value = _capacity_area(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR))
+            if value is not None:
+                values.append(value)
+        return values[0] if len(values) >= 2 and len(set(values)) == 1 else None
+
+    def _horizontal(self, frame, button):
+        """Read the counters on the same line as this Donate button only."""
+        from coc_bot.donation.reinforcements import match
+        h, w = frame.shape[:2]
+        cy = button.center[1]
+        bounds = (.015, max(0, cy/h-.045), min(.27, button.x/w), min(1, cy/h+.045))
+        if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
+            return None
+        icon = match(frame, 'chat_troop', bounds)
+        if icon:
+            x, y, iw, ih = icon
+            troop = self._fraction_on_bar(frame[y:y+ih, x+iw:button.x])
+            if troop and troop[1] in (10, 15, 20):
+                return self._from_donated_totals(troop, (0, 0), (0, 0))
+            return None
+        # Larger castles use a sword, flasks and a cart side by side. Cutting
+        # that strip into three vertical rows mixes digits from different bars.
+        icons = [match(frame, 'chat_' + name, bounds) for name in ('sword', 'flasks', 'cart')]
+        if not all(icons) or max(y for _, y, _, _ in icons) - min(y for _, y, _, _ in icons) > h*.01:
+            return None
+        top, bottom = cy - round(h*.032), cy + round(h*.015)
+        if top < 0 or bottom > h:
+            return None
+        values = []
+        for (x, _, width, _), right in zip(icons, (icons[1][0], icons[2][0], button.x)):
+            if right <= x + width:
+                return None
+            value = self._fraction_on_bar(frame[top:bottom, x+width:right])
+            if value is None:
+                return None
+            values.append(value)
+        if (values[0][1] in _COMMON_TROOP_TOTALS and 1 <= values[1][1] <= 5
+                and 1 <= values[2][1] <= 2):
+            return self._from_donated_totals(*values)
+        return None
+
+    def parse(self, frame: np.ndarray, donate_button: MatchResult, *, fast=False) -> RequestCapacity | None:
+        native = self._horizontal(frame, donate_button)
+        if native is not None:
+            return native
         if fast:
             h,w=frame.shape[:2];cy=donate_button.center[1]
             strip=frame[max(0,cy-round(h*.045)):min(h,cy+round(h*.025)),

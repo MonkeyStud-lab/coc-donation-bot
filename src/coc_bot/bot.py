@@ -393,15 +393,17 @@ class DonationBot:
             and not read(self.config.data_dir/'upgrades/state.json',{}).get('pending')
             and not read(self.config.data_dir/'layouts/state.json',{}).get('pending')
             and not read(self.config.data_dir/'layouts/state.json',{}).get('last_survey',{}).get('payment')):
+            scans = getattr(self, '_castle_chat_scans', 0)
             if self._state in ('scan_chat','scroll_chat'):
-                self._chat_tick(scan_only=True)
+                self._chat_tick(scan_only=not scans)
+                self._castle_chat_scans = max(0, scans-1) if self._state in ('scan_chat','scroll_chat') else 0
                 # Continue existing donation states before maintenance work.
                 self._visit_chat_pending=self._state in ('open_donation','donate')
             elif self._state=='open_donation':self._do_open_donation()
             elif self._state=='donate':self._do_donate()
             if (getattr(self,'_fleet_task_driven',False) and
                     self._state in ('scan_chat','scroll_chat')):
-                self._visit_chat_pending=False
+                self._visit_chat_pending = getattr(self, '_castle_chat_scans', 0) > 0
             self.tracker.tick();return
         order=getattr(self,'_fleet_work_order',lambda:visit.order() if visit else tuple(work))()
         if visit and self._state in ('open_donation','donate'):order=()
@@ -446,11 +448,12 @@ class DonationBot:
             # A saved payment outcome must be resolved before another feature
             # can leave this village, including a rotated/manual farm turn.
             order=('upgrades',)
-        # Long maintenance passes can consume a whole visit before the saved
-        # checklist reaches requests. Check once before other scheduled work.
+        # A requester must get back to a switch checkpoint before matchmaking.
+        # A failed army edit must not starve its castle check either. The donor
+        # can still reuse its open editor since it cannot fill its own request.
         if (visit and order and self._state in ('scan_chat', 'scroll_chat')
                 and getattr(self, '_fleet_task_driven', False) and not self._farm_requested
-                and not paced_farm_due
+                and (not paced_farm_due or not getattr(self.config, 'donation_enabled', True))
                 and not getattr(self, '_visit_request_checked', False)
                 and not (layout_pending or upgrade_pending)):
             self._visit_request_checked = True

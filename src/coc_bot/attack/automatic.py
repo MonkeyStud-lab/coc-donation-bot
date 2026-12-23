@@ -87,6 +87,10 @@ def same_page(before, after):
         for a,b in zip(before,after))
 
 
+def _inventory_key(cards):
+    return [(c.kind, c.unit_id, c.quantity) for c in cards]
+
+
 def scan_army(session, catalog, *, include_spells=True):
     """Inspect both ends of the army bar, never selecting a unit or map point.
 
@@ -102,7 +106,7 @@ def scan_army(session, catalog, *, include_spells=True):
     row = []
     skipped_heroes = set()
 
-    def page():
+    def page(recheck=None):
         nonlocal last_shape, row
         check_stop(stop)
         first = session.capture.screenshot()
@@ -118,6 +122,8 @@ def scan_army(session, catalog, *, include_spells=True):
         last_shape = second.shape
         before = read_army(first, 'battle', catalog, stop_check=stop)
         observed = agree_cards(before, read_army(second, 'battle', catalog, stop_check=stop))
+        if recheck is not None and (_inventory_key(before) != recheck or _inventory_key(observed) != recheck):
+            raise ValueError('Automatic attack skipped: army changed during outline recheck')
         after = []
         for card in observed:
             if not include_spells and card.kind == 'spell':
@@ -133,6 +139,14 @@ def scan_army(session, catalog, *, include_spells=True):
                 logger.debug('Automatic army: ignoring unused card {} ({})',card.slot,card.unit_id or 'unrecognized')
                 continue
             if not card.stable:
+                # A pulsing border can change the box without changing the
+                # inventory. Discard that pair and require two new matching
+                # observations, with no swipe, selection or quantity retry.
+                if (recheck is None and card.quantity is not None
+                        and _inventory_key(before) == _inventory_key(observed)
+                        and sum(c.unit_id == card.unit_id for c in observed) == 1):
+                    logger.info('Rechecking changing army outline for {} before deployment', card.unit_id)
+                    return page(_inventory_key(observed))
                 raise ValueError('Automatic attack skipped: unreadable or changing army card: '+card.unit_id)
             after.append(card)
         if not after:

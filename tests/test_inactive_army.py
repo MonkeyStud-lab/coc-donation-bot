@@ -9,6 +9,17 @@ ROOT=Path(__file__).parent/'fixtures/progression'
 
 class InactiveArmyTests(TestCase):
  def frame(self,name):return cv2.imread(str(ROOT/name))
+ def test_boosted_troops_keep_their_levels_and_locked_slots_stay_unavailable(self):
+  import numpy as np
+  from coc_bot.progression.preparation import picker_boxes,picker_level
+  f=np.zeros((1048,1853,3),np.uint8)
+  f[612:1010,:630]=self.frame('boosted-troops.png')
+  cells=[f[y:y+h,x:x+w] for x,y,w,h in picker_boxes(f)]
+  self.assertEqual([picker_level(c) for c in cells],[2,1,None,2,2,None])
+  dimmed=cv2.convertScaleAbs(cells[1],alpha=.5)
+  self.assertIsNone(picker_level(dimmed))
+  cells[1][:42,-45:]=0
+  self.assertIsNone(picker_level(cells[1]))
  def test_current_level_two_unlocks_are_read_without_changing_digit_thresholds(self):
   from coc_bot.progression.preparation import picker_boxes,picker_level
   f=self.frame('newera-troop-picker.png');found=[]

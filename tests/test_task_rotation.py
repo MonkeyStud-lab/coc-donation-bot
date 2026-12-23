@@ -145,6 +145,64 @@ class TaskRotationTests(TestCase):
         self.assertEqual(fleet._next,self.accounts[1]['id'])
         fleet.current.capture.screenshot.assert_not_called()
 
+    def castle_send(self):
+        donor, source = self.accounts[:2]
+        for account in (donor, source):
+            write(self.store.profile(account)/'data/clan/state.json',
+                  {'account': account['tag'], 'tag': '#8Y298U8', 'checked_at': self.now - 30})
+        path = self.store.profile(source)/'data/reinforcements/state.json'
+        receipt = dict(status='sent', account_tag=source['tag'], troop_before=0, troop_total=25,
+                       send_started_at=self.now - 5)
+        write(path, receipt)
+        return path, receipt
+
+    def test_own_request_preempts_next_attack_once_without_a_chat_button(self):
+        donor, source = self.accounts[:2]
+        _, receipt = self.castle_send()
+        state = self.rotation.load()
+        state['last_donation_detour_at'] = self.now - 20
+        write(self.rotation.path, state)
+        fleet = self.fleet(1)
+        fleet._chat_due = True
+        fleet._check_chat_before_switch = Mock()
+        self.assertTrue(fleet._checkpoint(source, self.now - 10))
+        self.assertEqual(fleet._next, donor['id'])
+        self.assertTrue(fleet._visit_suspended)
+        fleet._check_chat_before_switch.assert_not_called()
+        self.assertEqual(self.rotation.load()['donation_detour']['clan'], '#8Y298U8')
+        self.rotation.complete(source['id'], self.now, 10, suspended=True)
+        fleet = self.fleet()
+        fleet.current._visit_chat_pending = True
+        self.assertFalse(fleet._checkpoint(donor, self.now))
+        fleet.current._visit_chat_pending = False
+        self.assertTrue(fleet._checkpoint(donor, self.now))
+        self.assertEqual(fleet._next, source['id'])
+        fleet = self.fleet(1)
+        fleet.current.farmer = Mock()
+        with patch('coc_bot.donation.reinforcements.verify_received') as verify:
+            self.assertFalse(fleet._checkpoint(source, self.now))
+            self.assertFalse(fleet._checkpoint(source, self.now))
+            verify.assert_called_once()
+            self.assertEqual(verify.call_args.args[1], receipt['send_started_at'])
+        self.assertNotIn('donation_detour', self.rotation.load())
+
+    def test_castle_detour_requires_fresh_proof_and_idle_same_clan(self):
+        donor, source = self.accounts[:2]
+        path, receipt = self.castle_send()
+        fleet = self.fleet(1)
+        for changes in (dict(status='send_pending'), dict(status='send_unconfirmed'),
+                        dict(account_tag=donor['tag']), dict(troop_before=5), dict(troop_total=0),
+                        dict(send_started_at=self.now+1), dict(send_started_at=self.now-180)):
+            write(path, receipt | changes)
+            self.assertFalse(fleet._checkpoint(source, self.now))
+        write(path, receipt)
+        with patch('coc_bot.attack.recovery.pending',return_value=True):
+            self.assertFalse(fleet._checkpoint(source, self.now))
+        write(self.store.profile(donor)/'data/clan/state.json',
+              {'account': donor['tag'], 'tag': '#PQLYCG', 'checked_at': self.now})
+        self.assertFalse(fleet._checkpoint(source, self.now))
+        self.assertNotIn('donation_detour', self.rotation.load())
+
     def test_mode_change_clears_old_scheduling_delay_only_and_old_clients_preserve_mode(self):
         state=self.rotation.load();state['task_driven']=False
         state['visits']={self.accounts[1]['id']:{'next_visit_at':9000,'last_checked_at':700}}
@@ -195,6 +253,33 @@ class TaskRotationTests(TestCase):
         fleet.current._fleet_building_checks = 3
         self.assertTrue(fleet._checkpoint(account, self.now - 200))
 
+    def test_own_request_detour_tries_one_jump_and_a_fresh_scan(self):
+        bot = DonationBot.__new__(DonationBot)
+        bot._stop_requested = bot._farm_requested = False
+        bot._state = 'scan_chat'
+        bot._visit = Mock()
+        bot._fleet_task_driven = bot._visit_chat_pending = True
+        bot._castle_chat_scans = 3
+        bot.config = SimpleNamespace(data_dir=Path(self.store.root)/'empty', donation_enabled=True,
+                                     scan_interval_ms=(0,0))
+        bot.should_stop = bot._settings_stop_ready = lambda: False
+        bot._check_watchdog = bot._maybe_anti_idle = Mock()
+        bot.tracker = Mock()
+        bot._do_scan_chat = Mock(side_effect=lambda **kw: setattr(bot, '_state', 'scroll_chat'))
+        bot._do_scroll_chat = Mock(side_effect=lambda **kw: setattr(bot, '_state', 'scan_chat'))
+        for pending in (True, True, False):
+            bot._loop_tick()
+            self.assertEqual(bot._visit_chat_pending, pending)
+        self.assertEqual(bot._do_scan_chat.call_count, 2)
+        bot._do_scroll_chat.assert_called_once()
+        bot._castle_chat_scans = 3
+        bot._visit_chat_pending = True
+        bot._state = 'scan_chat'
+        bot._do_scan_chat.side_effect = lambda **kw: setattr(bot, '_state', 'open_donation')
+        bot._loop_tick()
+        self.assertEqual(bot._castle_chat_scans, 0)
+        self.assertTrue(bot._visit_chat_pending)
+
     def test_finished_donation_pass_does_not_hold_work_for_repeated_requests(self):
         bot=DonationBot.__new__(DonationBot)
         bot._stop_requested=False;bot._farm_requested=False;bot._state='donate'
@@ -207,6 +292,12 @@ class TaskRotationTests(TestCase):
         bot._do_donate.assert_called_once();self.assertFalse(bot._visit_chat_pending)
 
     def test_visit_checks_castle_before_maintenance_without_advancing_checklist(self):
+        self._check_castle_first('upgrades')
+
+    def test_paced_farming_visit_checks_castle_before_army_edits(self):
+        self._check_castle_first('farm')
+
+    def _check_castle_first(self, task):
         bot = DonationBot.__new__(DonationBot)
         bot._stop_requested = False
         bot._farm_requested = False
@@ -214,8 +305,10 @@ class TaskRotationTests(TestCase):
         bot._fleet_task_driven = True
         bot._visit = Mock()
         bot._visit.deferred.return_value = None
-        bot._fleet_work_order = lambda: ('upgrades',)
-        bot.config = SimpleNamespace(data_dir=Path(self.store.root) / 'empty', donation_enabled=False)
+        bot._fleet_work_order = lambda: (task,)
+        bot._fleet_farm_due = lambda: task == 'farm'
+        bot.config = SimpleNamespace(data_dir=Path(self.store.root) / 'empty', donation_enabled=False,
+                                     scan_interval_ms=(0, 0))
         bot.should_stop = lambda: False
         bot._settings_stop_ready = lambda: False
         bot._check_watchdog = Mock()
@@ -225,12 +318,13 @@ class TaskRotationTests(TestCase):
         bot.nav_input = Mock()
         bot.navigator = Mock()
         bot._maybe_request_reinforcements = Mock(return_value=True)
-        bot._maybe_run_upgrades = Mock(return_value=True)
+        work = Mock(return_value=True)
+        setattr(bot, '_maybe_run_' + task, work)
         with patch('coc_bot.upgrades.runner.UpgradeRunner.state', return_value={}):
             bot._loop_tick()
             bot._maybe_request_reinforcements.assert_called_once()
-            bot._maybe_run_upgrades.assert_not_called()
+            work.assert_not_called()
             bot._visit.finish_step.assert_not_called()
             bot._loop_tick()
             bot._maybe_request_reinforcements.assert_called_once()
-            bot._maybe_run_upgrades.assert_called_once()
+            work.assert_called_once()

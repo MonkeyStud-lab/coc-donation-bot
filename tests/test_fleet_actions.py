@@ -116,6 +116,32 @@ class RequestVisionTests(unittest.TestCase):
 
 
 class RequestTransactionTests(unittest.TestCase):
+    def test_receiving_account_reads_two_fresh_frames_without_sending(self):
+        from coc_bot.accounts.store import read, write
+        from coc_bot.donation.reinforcements import verify_received
+        with tempfile.TemporaryDirectory() as tmp:
+            config = SimpleNamespace(data_dir=Path(tmp), account_tag='#ABC', account_town_hall=10, dry_run=False)
+            path = config.data_dir/'reinforcements/state.json'
+            receipt = dict(status='sent', account_tag='#ABC', send_started_at=500, next_check_at=1700,
+                           troop_before=0, troop_total=25)
+            write(path, receipt)
+            session = SimpleNamespace(config=config, client=SimpleNamespace(stop_check=lambda:False),
+                                      input=Mock(), capture=Mock())
+            full = (('troop', 25, 25),)
+            with patch('coc_bot.donation.reinforcements.ArmyPreparation') as prep, \
+                 patch('coc_bot.donation.reinforcements.time.time', return_value=607), \
+                 patch('coc_bot.donation.reinforcements.castle_contents',
+                       side_effect=[full, (('troop', 20, 25),), full, full]):
+                verify_received(session, 499)
+                prep.assert_not_called()
+                verify_received(session, 500)
+                self.assertEqual(read(path, {}), receipt)
+                verify_received(session, 500)
+                verify_received(session, 500)
+                self.assertEqual(read(path, {}), receipt | dict(received_at=607, troop_after=25))
+                self.assertEqual(prep.return_value.close.call_count, 2)
+                session.input.tap.assert_not_called()
+
     def test_open_army_check_uses_fresh_confirmation_without_reopening_editor(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = SimpleNamespace(data_dir=Path(tmp), account_tag='#ABC',
@@ -135,14 +161,14 @@ class RequestTransactionTests(unittest.TestCase):
                              [call(first, session.client.stop_check), call(fresh, session.client.stop_check)])
             session.input.tap.assert_not_called()
 
-    def test_durable_send_and_cooldown_prevent_duplicate_requests(self):
+    def test_empty_troops_with_spells_and_siege_send_once_and_observe_cooldown(self):
         with tempfile.TemporaryDirectory() as tmp:
             config=SimpleNamespace(data_dir=Path(tmp),account_tag='#ABC',account_roles=('farming',),
                                    account_town_hall=10,dry_run=False)
             session=SimpleNamespace(config=config,client=SimpleNamespace(stop_check=lambda:False),
                                     capture=Mock(),input=Mock(),_sleep=Mock())
             with patch('coc_bot.donation.reinforcements.ArmyPreparation') as prep,\
-                 patch('coc_bot.donation.reinforcements.castle_contents',return_value=(('troop',0,35),)),\
+                 patch('coc_bot.donation.reinforcements.castle_contents',return_value=(('troop',0,35),('spell',1,2),('siege',1,1))),\
                  patch('coc_bot.donation.reinforcements.available_button',side_effect=[(1,2),(1,2),None,None]),\
                  patch('coc_bot.donation.reinforcements.request_dialog',side_effect=[{'send':(3,4),'cancel':(5,6)}]*2+[None]),\
                  patch('coc_bot.donation.reinforcements.army_heading_visible',return_value=True):
@@ -155,13 +181,17 @@ class RequestTransactionTests(unittest.TestCase):
                 self.assertFalse(request_if_empty(session))
                 prep.return_value.open.assert_called_once_with(require_capacity=False)
                 self.assertEqual(session.input.tap.call_args_list,[call(1,2,jitter=0),call(3,4,jitter=0)])
+                import json
+                saved = json.loads((Path(tmp)/'reinforcements/state.json').read_text())
+                self.assertEqual(saved['status'], 'sent')
+                self.assertEqual((saved['troop_before'], saved['spell_before'], saved['siege_before']), (0, 1, 1))
 
     def test_nonempty_castle_never_opens_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             config=SimpleNamespace(data_dir=Path(tmp),account_tag='#ABC',account_roles=('farming',),account_town_hall=10,dry_run=False)
             session=SimpleNamespace(config=config,client=SimpleNamespace(stop_check=lambda:False),capture=Mock(),input=Mock())
             with patch('coc_bot.donation.reinforcements.ArmyPreparation'),\
-                 patch('coc_bot.donation.reinforcements.castle_contents',return_value=(('troop',0,35),('spell',1,2))),\
+                 patch('coc_bot.donation.reinforcements.castle_contents',return_value=(('troop',5,35),('spell',0,2))),\
                  patch('coc_bot.donation.reinforcements.available_button',return_value=(1,2)),\
                  patch('coc_bot.donation.reinforcements.request_dialog',return_value=None):
                 self.assertTrue(request_if_empty(session))

@@ -69,6 +69,31 @@ class AutomaticPlanTests(TestCase):
 
 
 class AutomaticScanTests(TestCase):
+    def test_outline_recheck_requires_fresh_stable_pair_and_same_siege_inventory(self):
+        # Native boxes from two consecutive King War survey frames.
+        troop = replace(card(), box=(123, 867, 130, 170))
+        outlined = replace(troop, box=(122, 859, 139, 187))
+        siege = card('siege_barracks', 'siege', 1, 279)
+        pair = [[troop, siege], [outlined, siege]]
+        for outcome in ('stable', 'persistent', 'lost_siege', 'changed_count'):
+            session, catalog = self.session(), Mock()
+            new = {'stable': [[troop, siege]] * 6, 'persistent': pair,
+                   'lost_siege': [[troop]] * 2,
+                   'changed_count': [[replace(troop, quantity=10), siege]] * 2}[outcome]
+            with self.subTest(outcome=outcome), patch('coc_bot.attack.automatic.BattleFrameGate'), \
+                    patch('coc_bot.attack.automatic.read_army', side_effect=pair + new):
+                if outcome == 'stable':
+                    army = scan_army(session, catalog)
+                    self.assertEqual([(c.unit_id, c.quantity) for c in army],
+                                     [('electro_dragon', 11), ('siege_barracks', 1)])
+                else:
+                    with self.assertRaises(ValueError):
+                        scan_army(session, catalog)
+                    self.assertEqual(session.capture.screenshot.call_count, 4)
+                    session.input.swipe.assert_not_called()
+                    catalog.add_references.assert_not_called()
+                session.input.tap.assert_not_called()
+
     def test_edge_fallback_leaves_spells_unused_even_if_the_count_changes(self):
         session, catalog = self.session(), Mock()
         rage = card('rage', 'spell', 5, 250)

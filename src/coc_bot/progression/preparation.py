@@ -237,7 +237,22 @@ def level_chip(cell):
         x,y,bw,bh=cv2.boundingRect(contour)
         if w*.12<bw<w*.27 and h*.12<bh<h*.27 and .7<bw/bh<1.3 and cv2.contourArea(contour)/(bw*bh)>.5:
             matches.append(area[y:y+bh,x:x+bw])
-    return matches[0] if len(matches)==1 else None
+    if matches:
+        return matches[0] if len(matches)==1 else None
+    # Boosted troops use a cyan plaque. Isolate the white level from its
+    # glowing border. Grayed-out locked slots can still have an Info icon.
+    if info_point(cell) is None:
+        return None
+    hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+    cyan = cv2.inRange(hsv, (85, 110, 175), (105, 255, 255))
+    for contour in cv2.findContours(cyan, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, bw, bh = cv2.boundingRect(contour)
+        if (w*.17 < bw < w*.26 and h*.16 < bh < h*.26 and .80 < bw/bh < 1.25
+                and cv2.contourArea(contour) > bw*bh*.68):
+            digit = hsv[y+round(bh*.14):y+round(bh*.86), x+round(bw*.12):x+round(bw*.88)]
+            mask = cv2.inRange(digit, (0, 0, 180), (180, 65, 255))
+            matches.append(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR))
+    return matches[0] if len(matches) == 1 else None
 
 
 @lru_cache(maxsize=1)

@@ -304,6 +304,38 @@ class AccountFleet:
         last = maintenance.get('categories', {}).get('research', {}).get('at')
         return last is None or self.clock() >= last + 1800
 
+    def _route_castle_request(self, state, account, now):
+        """A sender's own chat card has no Donate button. Route a proven send once."""
+        if (not state['task_driven'] or state.get('donation_detour')
+                or account['id'] == state['primary_id'] or 'donating' in account['roles']):
+            return False
+        receipt = read(self.current.config.data_dir/'reinforcements/state.json', {})
+        sent = receipt.get('send_started_at')
+        visit = state['visits'].setdefault(account['id'], {})
+        if (receipt.get('status') != 'sent' or receipt.get('account_tag') != account['tag']
+                or receipt.get('troop_before') != 0 or type(receipt.get('troop_total')) is not int
+                or receipt['troop_total'] <= 0 or type(sent) not in (int, float)
+                or not 0 <= now - sent < 180 or 'received_at' in receipt
+                or sent == visit.get('routed_castle_request')):
+            return False
+        from coc_bot.accounts.clan import donors_for, membership
+        donor = next((a for a in donors_for(self.store, account, now)
+                      if a['id'] == state['primary_id'] and not self.rotation.upgrade_held(state, a)), None)
+        if not donor:
+            return False
+        visit['routed_castle_request'] = sent
+        state['donation_detour'] = {
+            'donor': donor['id'], 'resume': account['id'], 'source': account['id'],
+            'phase': 'donating', 'at': now, 'clan': membership(self.store, account, now),
+            'send_started_at': sent, 'troop_total': receipt['troop_total'],
+        }
+        write(self.rotation.path, state)
+        self._next = donor['id']
+        self._visit_suspended = True
+        logger.info('Clan Castle handoff: {} requested {} troop space, switching to {} after {:.2f}s',
+                    account['nickname'], receipt['troop_total'], donor['nickname'], now - sent)
+        return True
+
     def _checkpoint(self, account, started):
         if self.cancel.is_set() or self.finish_action:return True
         state=self.rotation.load();now=self.clock()
@@ -331,6 +363,8 @@ class AccountFleet:
                     state['last_donation_detour_at']=now;write(self.rotation.path,state)
                     logger.warning('Donation detour cancelled: donor clan membership changed or is unverified')
                     return self._next!=account['id']
+            if self._route_castle_request(state, account, now):
+                return True
             between_attacks=getattr(self.current,'_farm_chat_check_due',False) is True
             if between_attacks:self._chat_due=True
             if getattr(self,'_chat_due',False) and not state.get('donation_detour'):
@@ -341,7 +375,12 @@ class AccountFleet:
                 if self._next!=account['id']:return True
         detour=state.get('donation_detour')
         if detour and detour.get('phase')=='returning' and account['id']==detour['resume']:
+            sent = detour.get('send_started_at')
             state.pop('donation_detour',None);write(self.rotation.path,state);detour=None
+            if sent is not None:
+                from coc_bot.attack.planned_farmer import context
+                from coc_bot.donation.reinforcements import verify_received
+                verify_received(context(self.current.farmer), sent)
         if detour and account['id']!=detour['donor']:
             self._next=detour['donor'];return True
         if detour and account['id']==detour['donor']:
@@ -653,6 +692,10 @@ class AccountFleet:
                         detour=self.rotation.load().get('donation_detour')
                         if detour and account['id']==detour['donor']:
                             self.current._fleet_work_order=lambda:()
+                            if detour.get('send_started_at') is not None:
+                                # A handoff can restore an old chat position. Allow one
+                                # normal scroll/jump and one rescan before giving up.
+                                self.current._castle_chat_scans = 3
                         elif state['task_driven'] and state['attack_target_per_hour']:
                             self.current._fleet_building_check_due = self._building_check_due
                             self.current._fleet_research_check_due = self._research_check_due
@@ -681,7 +724,8 @@ class AccountFleet:
                                 self._next = main['id']
                                 self._visit_suspended = True
                             else:
-                                if ('donating' in account['roles'] and not daytime_donation_watch(schedule, self.clock())
+                                if ('donating' in account['roles'] and not schedule.get('donation_detour')
+                                        and not daytime_donation_watch(schedule, self.clock())
                                         and self.rotation.hold_review_ready(schedule, self.clock(), account)
                                         and not self.current.config.dry_run):
                                     from coc_bot.accounts.startup import unresolved

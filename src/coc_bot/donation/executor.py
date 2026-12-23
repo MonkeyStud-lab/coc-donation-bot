@@ -395,10 +395,12 @@ class DonationExecutor:
                 expected = HOUSING[target.unit_id] if getattr(self,'_quality_open',False) and target.category=='troop' else None
                 if not self._counter_advanced(key, before, expected):
                     self._counter_unsettled = True
-                    logger.info('Donation counter change unverified for {}; returning to chat to check the request', target.unit_id)
+                    logger.info('Donation counter change unverified for {} (before={}, expected increase={}); returning to chat to check the request',
+                                target.unit_id, before, expected)
                     return made
                 if getattr(self,'_quality_open',False) and target.category=='troop':
-                    logger.info('Donation counter verified for {}', target.unit_id)
+                    logger.info('Donation counter verified for {} ({} -> {} of {})',
+                                target.unit_id, before[0], before[0]+expected, before[1])
                     self._quality_targets[target.unit_id]-=1
                     self._quality_spent+=HOUSING[target.unit_id]
         return made

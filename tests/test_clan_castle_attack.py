@@ -187,6 +187,36 @@ class CastlePlanTests(TestCase):
 
 
 class CastleExecutorTests(TestCase):
+    def test_filled_siege_must_rise_with_matching_art_and_health_after_one_tap(self):
+        tiles = np.hsplit(cv2.imread(str(FIXTURES/'loaded-siege-frames.png')), 3)
+        ready, selected, deployed = [np.zeros((1048, 1853, 3), np.uint8) for _ in tiles]
+        for frame, tile in zip((ready, selected, deployed), tiles):
+            frame[818:, 263:424] = tile
+        for outcome in ('deployed', 'no_health', 'other_art', 'moved', 'ambiguous', 'unchanged'):
+            with self.subTest(outcome=outcome), TemporaryDirectory() as root:
+                exe, session, _ = self.executor(root)
+                siege = ArmyCard('s', (279,866,130,170), 'siege_barracks', 'siege', 1, stable=True)
+                exe.catalog.add_references(ready, [siege])
+                exe.plan = AttackPlan((ArmyEntry(siege.unit_id, 'siege', 1, True),),
+                    (PlanStep('deploy_point', siege.unit_id, 1, (MapPoint(.055,.5),)),))
+                after = deployed.copy()
+                if outcome == 'no_health':
+                    after[838:856, 294:398] = 0
+                elif outcome == 'other_art':
+                    after[864:952, 284:402] = 0
+                elif outcome in ('moved', 'ambiguous'):
+                    after[818:, 563:724] = tiles[2]
+                    if outcome == 'moved':
+                        after[818:, 263:424] = 0
+                elif outcome == 'unchanged':
+                    after = selected
+                exe.position = Mock(return_value=(selected, (400,400)))
+                exe.frame = Mock(side_effect=[ready, after, after])
+                result = exe.run()
+                session.input.tap.assert_called_once_with(400,400,jitter=0)
+                self.assertEqual(result.success, outcome == 'deployed', result.reason)
+                self.assertEqual(result.uncertain_tap, outcome != 'deployed')
+
     def executor(self, root, name='clan-castle-bar'):
         session=Mock();session.config=SimpleNamespace(data_dir=Path(root),adb_device='test')
         session.client.stop_check=lambda:False

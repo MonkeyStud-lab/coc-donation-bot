@@ -1,5 +1,5 @@
 """Verified deployments, including bounded spam bursts. Never replay uncertain taps."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -10,14 +10,14 @@ import cv2
 import numpy as np
 from loguru import logger
 
-from coc_bot.attack.army import check_stop, resolve_live_card, resolve_just_depleted
+from coc_bot.attack.army import card_boxes, check_stop, resolve_live_card, resolve_just_depleted
 from coc_bot.attack.camera import compare_camera, CameraFeatures
 from coc_bot.attack.projection import input_area, step_points, validate_geometry
 from coc_bot.attack.survey import affine
 from coc_bot.attack.battle_gate import BattleFrameGate
 from coc_bot.adb.client import AdbStopped
 from coc_bot.vision.battle_menu import active_battle_ready
-from coc_bot.attack.reinforcements import CLAN_CASTLE
+from coc_bot.attack.reinforcements import CLAN_CASTLE, SIEGE_UNITS
 from coc_bot.attack.edge_fallback import SOURCE as LOCAL_EDGE
 
 
@@ -87,6 +87,33 @@ def hero_health_visible(frame, card, *, allow_low=False):
             if above.size and below.size and above.mean()>.35 and below.mean()>.35:
                 return True
     return False
+
+
+def raised_siege_receipt(frame, catalog, before, stop):
+    """Post-tap evidence only. A loaded machine gains a large release control."""
+    if before.kind != 'siege' or before.unit_id not in SIEGE_UNITS or before.quantity != 1:
+        return None
+    bx, by, bw, bh = before.box
+    matches = []
+    for box in card_boxes(frame, 'battle'):
+        check_stop(stop)
+        x, y, w, h = box
+        if (not .8*bw < w < 1.2*bw or not bh < h < 1.4*bh
+                or not 0 < by-y < bh*.32 or abs((y+h)-(by+bh)) > bh*.08):
+            continue
+        candidate = replace(before, box=box)
+        if not hero_health_visible(frame, candidate):
+            continue
+        # The selector and clan emblem move when the card rises. Match the
+        # unobscured artwork above them with the normal identity thresholds.
+        portrait = frame[y:y+round(.58*h), x:x+w]
+        identity = catalog.identify_reference(portrait, stop_check=stop)
+        if identity and identity[:2] == (before.unit_id, 'siege'):
+            matches.append(candidate)
+    if len(matches) != 1:
+        return None
+    x, _, w, _ = matches[0].box
+    return matches[0] if abs(x+w/2-(bx+bw/2)) <= bw*.12 else None
 
 
 class VerifiedExecutor:
@@ -312,7 +339,11 @@ class VerifiedExecutor:
                 after=self.resolve(after_frame,unit_id)
             except ValueError:
                 try:
-                    after=resolve_just_depleted(after_frame,self.catalog,card,stop_check=self.stop)
+                    after=raised_siege_receipt(after_frame,self.catalog,card,self.stop)
+                    if after is None:
+                        after=resolve_just_depleted(after_frame,self.catalog,card,stop_check=self.stop)
+                    else:
+                        self.note('siege_health_verified',unit_id=unit_id,box=list(after.box))
                 except ValueError:
                     # A rising card can be between layouts during deployment.
                     # Retry observation only; never send another map tap.

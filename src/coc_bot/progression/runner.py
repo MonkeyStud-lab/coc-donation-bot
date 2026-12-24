@@ -59,8 +59,36 @@ class ProgressionRunner(UpgradeRunner):
             if self.wait(): return None
         raise ValueError('Build filters did not clear')
 
+    def _home_research_start(self, frame):
+        """Army Upgrades can show no suggestions. Never open building filters here."""
+        from coc_bot.runtime.verification import save_frame
+
+        if self.reader.menu_kind(frame) != 'research':
+            raise ValueError('Laboratory tab changed before inventory')
+        if self.reader.unfiltered_top(frame):
+            return frame
+        # A freshly opened research list can still be settling. Recheck the
+        # title and slot on a new frame before classifying an empty list.
+        if self.wait(.4):
+            return None
+        fresh = self.capture.screenshot()
+        if self.stopped():
+            return None
+        if self.reader.menu_kind(fresh) != 'research':
+            raise ValueError('Laboratory tab changed during inventory')
+        if self.reader.unfiltered_top(fresh):
+            return fresh
+        save_frame(self.config, 'research-without-suggestions', fresh)
+        if all(self.reader.availability(view, 'research') == (1,1)
+               and not self.reader.rows(view, verified_kind='research') for view in (frame, fresh)):
+            raise ResearchUnavailable('No research rows visible on two Laboratory checks; retrying next visit')
+        raise ValueError('Laboratory list heading is unverified; no research selected')
+
     def scan(self, frame, kind='buildings'):
-        frame = self.clear_filters(frame)
+        if kind == 'research' and self.home_research:
+            frame = self._home_research_start(frame)
+        else:
+            frame = self.clear_filters(frame)
         if frame is None or self.stopped(): raise ValueError('Stopped')
         # Check the tab at acquisition. Each swipe below verifies its new
         # screenshot before it becomes the next page, including the last one.
@@ -192,7 +220,7 @@ class ProgressionRunner(UpgradeRunner):
             if frame is None:return None
         for _ in range(20):
             if self.stopped(): return None
-            matches = [r for r in self.reader.rows(frame) if row_key(r) == row_key(wanted)]
+            matches = [r for r in self.reader.rows(frame) if not r.get('red') and row_key(r) == row_key(wanted)]
             if matches: return matches[0], frame
             previous=frame;h,w=frame.shape[:2]
             self.input.swipe(round(w*.87),round(h*.82),round(w*.87),round(h*.40),duration_ms=350)
@@ -210,7 +238,7 @@ class ProgressionRunner(UpgradeRunner):
         available = self.reader.availability(frame,kind)
         choices = []
         for row in rows:
-            if row_key(row) != row_key(self.target):
+            if row.get('red') or row_key(row) != row_key(self.target):
                 continue
             candidate = Candidate(row['name'],row['cost'],row['currency'],row['point'])
             choices.append(candidate.public() | {'skip':self.eligibility(kind,candidate,balances,available)})
@@ -303,8 +331,7 @@ class ProgressionRunner(UpgradeRunner):
                         'message':'Complete building inventory could not be read; no progression spending'}
             ordinary = [r for r in inventory['rows'] if r['name'] and r['currency'] != 'gems'
                         and compact(r['name']) not in HEROES]
-            new = [r for r in ordinary if r['new']] if kind=='buildings' else []
-            if kind=='buildings' and inventory['unknown'] and not new:
+            if kind=='buildings' and inventory['unknown']:
                 unreadable=[r for r in inventory['rows'] if r['currency'] not in ('gems','free')
                             and (not r['name'] or not r['cost'] or not r['currency'])]
                 # An unreadable price on a named existing building cannot be
@@ -343,11 +370,14 @@ class ProgressionRunner(UpgradeRunner):
             for row in candidates:
                 if time.time()<retries.get(self.retry_key(row),{}).get('retry_at',0):continue
                 if row.get('new') and time.time()<retries.get('construction',{}).get('retry_at',0):continue
-                if not row['cost'] or row['currency'] not in ('gold','elixir','dark_elixir'):
+                if row.get('red') or not row['cost'] or row['currency'] not in ('gold','elixir','dark_elixir'):
                     continue
                 candidate = Candidate(row['name'],row['cost'],row['currency'],row['point'])
                 if not self.eligibility(kind,candidate,inventory['balances'],free):choices.append(row)
             if not choices:
+                new = kind == 'buildings' and any(
+                    r['new'] and r['cost'] and compact(r['name']) in BUILDINGS | EXTRA_BUILDINGS
+                    for r in ordinary)
                 return {'status':'waiting','message':'Build new structures first; waiting for resources or builders' if new
                         else 'No eligible research; waiting for resources or a free Laboratory' if kind=='research'
                         else 'No eligible building; Town Hall remains gated by the full inventory',

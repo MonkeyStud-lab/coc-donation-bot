@@ -4,6 +4,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 import cv2
+import numpy as np
 from loguru import logger
 from coc_bot.upgrades.vision import crop, text, compact, resource_amount, currency, Candidate
 from coc_bot.upgrades.runner import write_json
@@ -20,6 +21,72 @@ def _single_level_one_heading():
     return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
 
 
+def _lower_price(plate):
+    """Isolate white digits inside the bright outline of the lower Upgrade tile."""
+    from coc_bot.progression.reader import red_digit_variants
+    from coc_bot.upgrades.digits import read_digits
+    hsv = cv2.cvtColor(plate, cv2.COLOR_BGR2HSV)
+    # Terrain is visible above the outline. Check the entire price line.
+    line = hsv[12:]
+    red = cv2.inRange(line,(0,100,140),(12,255,255)) | cv2.inRange(line,(170,100,140),(180,255,255))
+    if cv2.countNonZero(red) > 10:
+        return None
+    readings = []
+    for threshold in (180,205):
+        white = cv2.inRange(hsv,(0,0,threshold),(180,75,255))
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(white)
+        keep = []
+        for index, (x,y,w,h,area) in enumerate(stats[1:], 1):
+            # Animated glints below half the height of a digit cross the tile.
+            if h < 10 or y+h <= 12 or y >= 41:
+                continue
+            if x == 0 and w == plate.shape[1] and y+h == plate.shape[0]:
+                continue  # The connected rim spans the full tile.
+            if not (12 <= h <= 24 and 2 <= w < 24 and 11 < y < 33 and area > 30 and 0 < x < x+w < plate.shape[1]):
+                return None
+            keep.append(index)
+        if not 1 <= len(keep) <= 9:
+            return None
+        # The number is right-aligned next to the currency icon. A missing
+        # final zero or a hole in the middle must not turn 5,000 into 500.
+        spans = sorted((stats[i,0], stats[i,0]+stats[i,2]) for i in keep)
+        if (plate.shape[1]-spans[-1][1] > 15 or
+                any(right[0]-left[1] > 10 for left,right in zip(spans, spans[1:]))):
+            return None
+        glyphs = np.isin(labels, keep).astype(np.uint8)*255
+        digits = read_digits(cv2.cvtColor(glyphs,cv2.COLOR_GRAY2BGR), extra_templates=red_digit_variants())
+        if not digits or len(digits) != len(keep) or not digits.isdigit():
+            return None
+        readings.append(int(digits))
+    return readings[0] if readings[0] == readings[1] and readings[0] > 0 else None
+
+
+def _lower_wall_panel(frame, stop):
+    """Compact wall selection with the title higher and the controls at the bottom."""
+    from coc_bot.progression.bulk_walls import controls
+    h,w = frame.shape[:2]
+    native = cv2.resize(frame, (1853,1048))
+    bounds = (0,.88,.73,1)
+    buttons = controls(native, 'upgrade_label', bounds)
+    more = controls(native, 'upgrade_more', bounds)
+    if len(buttons) != 1 or len(more) != 1:
+        return None
+    x,y = buttons[0]
+    if not 195 <= x-more[0][0] <= 218 or abs(y-more[0][1]) > 6:
+        return None
+    title = selected_title(native, (.24,.546,.50,.603), stop)
+    match = re.fullmatch(r'walllevel(\d{1,2})', re.sub(r'[^a-z0-9]', '', title.lower()))
+    if not match or not 1 <= int(match[1]) <= 30:
+        return None
+    if currency(native[y-130:y-82,x+58:x+88]) != 'gold':
+        return None
+    price = _lower_price(native[y-132:y-81,x-80:x+58])
+    if price is None:
+        return None
+    return {'level':int(match[1]),'cost':price,'currency':'gold','upgrade':True,
+            'point':(round(x*w/1853), round(y*h/1048)), 'red':False}
+
+
 def wall_panel(frame, stop=None):
     title=selected_title(frame,(.24,.640,.50,.697),stop)
     match=re.fullmatch(r'walllevel(\d{1,2})',re.sub(r'[^a-z0-9]','',title.lower()))
@@ -32,7 +99,7 @@ def wall_panel(frame, stop=None):
         mask = cv2.inRange(cv2.cvtColor(image,cv2.COLOR_BGR2HSV),(15,35,220),(65,200,255))
         reference = _single_level_one_heading()
         if reference is None or cv2.countNonZero(mask & reference) < .93 * cv2.countNonZero(mask | reference):
-            return None
+            return _lower_wall_panel(frame, stop)
         level=1
     if not 1<=level<=30:return None
     from coc_bot.progression.bulk_walls import payments

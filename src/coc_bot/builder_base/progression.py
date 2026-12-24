@@ -25,6 +25,7 @@ def wall_digits():
 
 
 class BuilderProgressionReader(BuilderReader,ProgressionReader):
+    home_building_cards=False
     row_min_value=110
     row_close_pixels=3
     row_background_fraction=.40

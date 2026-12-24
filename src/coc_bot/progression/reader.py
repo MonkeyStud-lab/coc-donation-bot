@@ -19,6 +19,67 @@ def _new_label(image, stop):
     return compact(text(image, stop=stop)) == 'new'
 
 
+def _row_title(title, stop):
+    """Keep the original glyph mask for quantity checks on stacked walls."""
+    hsv = cv2.cvtColor(title, cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (35,80,170), (90,255,255))
+
+    def read(value):
+        mask = cv2.inRange(hsv, (0,0,value), (180,80,255)) | green
+        padded = cv2.copyMakeBorder(mask, 6,6,6,6, cv2.BORDER_CONSTANT, value=0)
+        return text(255-padded, stop=stop).strip(), mask
+
+    name, letters = read(205)
+    if not name:
+        name = text(title, stop=stop).strip()
+    if not name:
+        # The shadow on Hero Hall can merge into the letters. Require both
+        # brighter masks to read the same words before rescuing a blank name.
+        first, _ = read(225)
+        second, _ = read(235)
+        if compact(first) and compact(first) == compact(second):
+            name = first
+    return name, letters
+
+
+def _card_price(image, stop):
+    """Red prices remain useful for inventory, but can never authorize spending."""
+    from coc_bot.upgrades.digits import read_digits
+    price = resource_amount(image, stop)
+    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+
+    def red(saturation):
+        return (cv2.inRange(hsv,(0,saturation,140),(12,255,255)) |
+                cv2.inRange(hsv,(170,saturation,140),(180,255,255)))
+
+    mask = red(90)
+    if cv2.countNonZero(mask) <= 30:
+        return price, False
+    red_image = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+    value = amount(red_image, stop)
+    if value is None:
+        digits = read_digits(red_image, extra_templates=red_digit_variants())
+        if digits and re.fullmatch(r'\d{1,9}', digits):
+            value = int(digits)
+    if value is None:
+        # The thicker red font can join neighboring glyphs. Only report this
+        # price if OCR of the complete number agrees with the thinner mask.
+        thin = cv2.cvtColor(red(135), cv2.COLOR_GRAY2BGR)
+        digits = read_digits(thin, extra_templates=red_digit_variants())
+        if digits and re.fullmatch(r'\d{1,9}', digits) and text(255-mask, digits=True, stop=stop) == digits:
+            value = int(digits)
+    return value, True
+
+
+def _blue_card_label(frame, y, stop):
+    # The small icon to the left and the saturated blue background confuse
+    # grayscale OCR. The word "New" is printed in bright colored letters.
+    h, w = frame.shape[:2]
+    tag = frame[y+round(h*.028):y+round(h*.065), round(w*.791):round(w*.857)]
+    bright = cv2.inRange(cv2.cvtColor(tag, cv2.COLOR_BGR2HSV), (0,0,230), (180,255,255))
+    return compact(text(255-bright, stop=stop)) == 'new'
+
+
 def wall_quantity(name, letters, *, extra_templates=None):
     """Read the suffix's actual glyphs; never translate an OCR '&' into 6."""
     stacked=re.fullmatch(r'(?i)\s*wall\s*[x×]\s*(\S{1,3})\s*',name)
@@ -154,6 +215,9 @@ def balance_amount(image, stop=None):
 
 
 class ProgressionReader(UpgradeReader):
+    home_building_cards = True
+    row_background_fraction = .32
+
     def wall_digit_templates(self):
         return {}
 
@@ -218,16 +282,22 @@ class ProgressionReader(UpgradeReader):
             raise ValueError('The Build list is not verified')
         return self._read_rows(frame, kind)
 
-    def _read_rows(self, frame, kind):
+    def _card_bands(self, frame, kind):
         h, w = frame.shape[:2]
         top, bottom = round(h*.105), round(h*.89)
         strip = frame[top:bottom, round(w*.80):round(w*.97)]
-        mask = cv2.inRange(cv2.cvtColor(strip, cv2.COLOR_BGR2HSV),
-                           (7,45,getattr(self,'row_min_value',120)), (30,190,220))
-        rows = (mask.mean(axis=1)/255 > getattr(self,'row_background_fraction',.45)).astype(np.uint8)
+        hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, (7,45,getattr(self,'row_min_value',120)), (30,190,220))
+        # Long names cover most of the middle of a row. Still require a full
+        # height card with intact background at both ends of the text block.
+        rows = (mask.mean(axis=1)/255 > self.row_background_fraction).astype(np.uint8)
+        home = self.home_building_cards and kind == 'buildings'
+        if home:
+            blue = cv2.inRange(hsv, (88,134,131), (106,255,255)).mean(axis=1)/255 > .45
+            rows[blue] = 1
         rows = cv2.morphologyEx(rows[:,None], cv2.MORPH_CLOSE,
                                np.ones((getattr(self,'row_close_pixels',5),1),np.uint8))[:,0]
-        found = []; start = None
+        start = None
         for y, value in enumerate(np.append(rows, 0)):
             if value and start is None:
                 start = y
@@ -236,32 +306,40 @@ class ProgressionReader(UpgradeReader):
             a, b = top+start, top+y; start = None
             if b-a < h*.060 or a <= top or b >= bottom:
                 continue
-            title = frame[a+3:min(b, a+round(h*.035)), round(w*.775):round(w*.925)]
-            hsv = cv2.cvtColor(title,cv2.COLOR_BGR2HSV)
-            letters = cv2.inRange(hsv,(0,0,205),(180,80,255)) | cv2.inRange(hsv,(35,80,170),(90,255,255))
-            name = text(255-cv2.copyMakeBorder(letters,6,6,6,6,cv2.BORDER_CONSTANT,value=0), stop=self.stop)
-            if not name.strip():name=text(title,stop=self.stop)
+            is_blue = home and blue[a-top:b-top].mean() > .7
+            yield a, b, is_blue, home and h*.09 <= b-a <= h*.105
+
+    def _read_rows(self, frame, kind):
+        h, w = frame.shape[:2]
+        found = []
+        for a, b, is_blue, tall in self._card_bands(frame, kind):
+            # Tall Town Hall cards center both lines and extend their thumbnail
+            # into the normal title crop. Keep the actual box for revalidation.
+            line = a + ((b-a-round(h*.065))//2 if tall else 0)
+            title = frame[line+3:min(b,line+round(h*.035)),
+                          round(w*(.797 if tall else .775)):round(w*(.92 if is_blue else .925))]
+            name, letters = _row_title(title, self.stop)
             quantity=wall_quantity(name,letters,extra_templates=self.wall_digit_templates())
             if quantity is not None and re.match(r'(?i)^\s*wall\s*[x×]',name):name='Wall'
             name = re.sub(r'(?i)\s+[x×]\s*\d+(?:\s+[\W\d_]+)?\s*$','',name).strip(' _=|.;—')
             name = {'clancastile':'Clan Castle','cannnon':'Cannon'}.get(compact(name),name)
-            detail = frame[a+round(h*.035):min(b, a+round(h*.060)), round(w*.775):round(w*.85)]
-            price_image = frame[a+round(h*.026):min(b,a+round(h*.065)), round(w*.85):round(w*.980)]
-            price = resource_amount(price_image,self.stop)
-            if price is None:
-                hsv_price = cv2.cvtColor(price_image,cv2.COLOR_BGR2HSV)
-                red = cv2.inRange(hsv_price,(0,90,140),(12,255,255)) | cv2.inRange(hsv_price,(170,90,140),(180,255,255))
-                if np.count_nonzero(red) > 30:
-                    price = amount(cv2.cvtColor(red,cv2.COLOR_GRAY2BGR),self.stop)
-                    if price is None:
-                        from coc_bot.upgrades.digits import read_digits
-                        digits=read_digits(cv2.cvtColor(red,cv2.COLOR_GRAY2BGR),extra_templates=red_digit_variants())
-                        if digits and re.fullmatch(r'\d{1,9}',digits):price=int(digits)
-            resource_icon = frame[a+round(h*.028):min(b,a+round(h*.066)), round(w*.978):round(w*.996)]
+            detail = frame[line+round(h*.035):min(b, line+round(h*.060)), round(w*.775):round(w*.85)]
+            price_image = frame[line+round(h*.026):min(b,line+round(h*.065)), round(w*.85):round(w*.980)]
+            price, red = _card_price(price_image, self.stop)
+            resource_icon = frame[line+round(h*.028):min(b,line+round(h*.066)), round(w*.978):round(w*.996)]
             resource = currency(resource_icon)
             gem = cv2.inRange(cv2.cvtColor(resource_icon,cv2.COLOR_BGR2HSV),(35,70,130),(90,255,255))
             if gem.mean()/255 > .13:
                 resource = 'gems'
+            new = _blue_card_label(frame, line, self.stop) if is_blue else _new_label(detail, self.stop)
+            if (is_blue and not new) or (tall and compact(name) != 'townhall'):
+                # A shape alone cannot identify a new placement or a Hall.
+                name, price, resource = '', None, None
+            elif is_blue and price is None and resource is None:
+                tile = frame[line+round(h*.026):b, round(w*.934):round(w*.996)]
+                white = cv2.inRange(cv2.cvtColor(tile,cv2.COLOR_BGR2HSV),(0,0,205),(180,80,255))
+                if compact(text(255-white, stop=self.stop)) == 'free':
+                    price, resource = 0, 'free'
             if compact(name)=='boat' and price is None and resource is None:
                 from coc_bot.builder_base.vision import BuilderReader
                 if BuilderReader(self.stop).find(frame,'setup_boat_free',(.93,a/h,.99,b/h),threshold=.94):
@@ -269,10 +347,11 @@ class ProgressionReader(UpgradeReader):
             # Thumbnail levels are too small to authorize progression. Read the
             # full confirmation title instead of treating artwork as a number.
             level = None
-            found.append({'name':name.strip(), 'cost':price, 'currency':resource, 'new':_new_label(detail, self.stop),
+            found.append({'name':name.strip(), 'cost':price, 'currency':resource, 'new':new,
                           'level':level, 'state':'upgrade', 'point':(round(w*.86), (a+b)//2), 'box':(round(w*.733),a,round(w*.267),b-a)})
+            if red:found[-1]['red']=True
             if compact(name)=='wall':found[-1]['quantity']=quantity
-            if compact(name) in ('townhall','clancastle','wall'):
+            if not tall and compact(name) in ('townhall','clancastle','wall'):
                 found[-1]['target_level']=self.target_level(frame,found[-1])
         return found
 

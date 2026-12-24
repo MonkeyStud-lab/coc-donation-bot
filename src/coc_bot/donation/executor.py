@@ -12,7 +12,9 @@ from coc_bot.donation.inventory import InventoryParser, InventorySlot
 from coc_bot.donation.layout import DonationLayout, DonationLayoutSession
 from coc_bot.donation.request_parser import RequestKind
 from coc_bot.stop import interrupted_sleep
+from coc_bot.vision.donation_interface import automatic, same_size
 from coc_bot.vision.matcher import TemplateMatcher
+from coc_bot.vision.popups import foreground, fresh_pair
 from coc_bot.vision.screens import BotMode, ScreenClassifier, ScreenType
 
 
@@ -42,6 +44,8 @@ class DonationExecutor:
         self.stop_check: Callable[[], bool] | None = None
         self._nav = None  # lazily built Navigator (shared chat-chrome helpers)
         self._counter_unsettled = False
+        self._expected_counters: dict[str, tuple[int, int]] = {}
+        self._request_remaining: dict[str, int] = {}
 
     def _navigator(self):
         if self._nav is None:
@@ -57,21 +61,33 @@ class DonationExecutor:
     def _prepare_layout(self, frame) -> bool:
         """Choose geometry once per request; do not replace saved calibration."""
         self.inventory_parser.layout_session = None
+        auto = automatic(self.config)
+        if auto and (not same_size(self.config, frame) or foreground(frame, self.classifier).blocked):
+            return False
         layout = DonationLayout.detect(frame)
         if layout is None:
-            return True  # Unsupported variant: preserve the calibrated workflow.
+            return not auto  # Only a manual profile can have a calibrated fallback.
         if self._stopping():
             return False
-        confirmed = DonationLayout.detect(self.capture.screenshot())
+        second = self.capture.screenshot()
+        if auto and (not fresh_pair(self.capture, frame, second) or foreground(second, self.classifier).blocked):
+            return False
+        confirmed = DonationLayout.detect(second)
         if self._stopping() or not layout.agrees(confirmed):
             logger.info("Donation panel changed during automatic layout check — waiting for a stable panel")
             return False
         self.inventory_parser.layout_session = DonationLayoutSession(confirmed)
-        logger.info("Donation grids located automatically (7 columns, 2 troop rows, 1 spell row)")
+        logger.info("Donation grids located automatically (7 columns, 2 troop rows, {} spell rows)",
+                    int(bool(confirmed.spells[2])))
         return True
 
     def _panel_visible(self, frame) -> bool:
         session = self.inventory_parser.layout_session
+        if automatic(self.config) and (session is None or not same_size(self.config, frame)
+                                       or foreground(frame, self.classifier).blocked):
+            if session is not None:
+                session.valid = False
+            return False
         if session is not None:
             return session.observe(frame) is not None
         return self.classifier.is_donation_panel(frame)
@@ -88,6 +104,27 @@ class DonationExecutor:
             return False
         session = self.inventory_parser.layout_session
         point = self.config.tap_points.get("donation_elixir_button")
+        if automatic(self.config):
+            if session is None:
+                return False
+            first = self.capture.screenshot()
+            if self._stopping():
+                return False
+            second = self.capture.screenshot()
+            if (not self._stopping() and fresh_pair(self.capture, first, second)
+                    and all(self._resource_panel_visible(f) and elixir_is_selected(self.config, f)
+                            for f in (first, second)) and not self._stopping()):
+                # The panel shows this donor's allowance, independent of the
+                # recipient's chat counter (e.g. 0/40 for a 0/10 request).
+                for key, space in self._request_remaining.items():
+                    if space <= 0 or self._stopping():
+                        continue
+                    before = self._read_counter(first, key)
+                    if before and before[0] < before[1] and before == self._read_counter(second, key):
+                        self._expected_counters[key] = before
+                return not self._stopping()
+            logger.warning("Automatic donations need visible, selected Elixir. No resource button tapped.")
+            return False
         if (not self.config.templates.get("donation_elixir_selected")
                 or not self.config.rois.get("donation_elixir_selected")):
             logger.warning("Donation skipped: capture the Selected elixir indicator in Setup → Donation panel.")
@@ -133,6 +170,13 @@ class DonationExecutor:
         """Donate for the current donation panel using colored slot detection."""
         self._quality_open=False
         self._counter_unsettled = False
+        self._expected_counters = {}
+        self._request_remaining = {}
+        if automatic(self.config) and capacity is not None:
+            self._request_remaining = {
+                'donation_troop_bar': capacity.troop_remaining,
+                'donation_spell_bar': capacity.spell_remaining,
+            }
         if self._stopping():
             return False
         frame = self.capture.screenshot()
@@ -147,7 +191,7 @@ class DonationExecutor:
             return False
 
         # CoC can leave "gems" selected on Donation Resource — force elixir first.
-        if not self._ensure_elixir_resource():
+        if not self._ensure_elixir_resource() or (automatic(self.config) and not self._expected_counters):
             self._finish_donation()
             return False
 
@@ -216,7 +260,16 @@ class DonationExecutor:
         from coc_bot.donation.quality import COMPOSITIONS,HOUSING,composition
         made=False
         remaining=capacity.troop_remaining if capacity else None
+        if automatic(self.config):
+            # The game may allow fewer donations from this village than the
+            # requesting castle can hold. Plan only for the smaller budget.
+            used, limit = self._expected_counters.get('donation_troop_bar', (0, 0))
+            remaining = min(remaining or 0, limit-used)
         for _ in range(6):
+            if automatic(self.config) and not self._bar_has_space('donation_troop_bar'):
+                self._quality_targets = {}
+                made = self._clear_colored_current_view('donation_spell_bar') or made
+                return self._scroll_and_clear_bar('donation_spell_bar') or made
             found=set()
             frame=self.capture.screenshot()
             if self._stopping() or not self._panel_visible(frame):return made
@@ -229,6 +282,8 @@ class DonationExecutor:
                 made=self._clear_colored_current_view('donation_troop_bar') or made
                 if self._counter_unsettled:return made
                 if remaining is not None:remaining=max(0,remaining-self._quality_spent)
+                if automatic(self.config) and not self._bar_has_space('donation_troop_bar'):
+                    continue
                 if not self._panel_visible(self.capture.screenshot()):return made
             # Survey all pages before selecting: a small visible troop must not
             # consume space needed by a stronger troop further along the bar.
@@ -249,13 +304,9 @@ class DonationExecutor:
             if not targets:break
             self._quality_targets=targets
             # Return to the beginning using the same verified panel geometry.
-            for _ in range(maximum):
-                frame=self.capture.screenshot()
-                if self._stopping() or not self._panel_visible(frame):return made
-                line=self.inventory_parser.bar_swipe_line(frame,'donation_troop_bar')
-                if not line:break
-                x1,y,x2,_=line;self.input.swipe(x2,y,x1,y,duration_ms=self.BAR_SWIPE_MS)
-                if interrupted_sleep(self.AFTER_BAR_SCROLL_S,self.stop_check):return made
+            for page in range(maximum):
+                if not self._scroll_bar('donation_troop_bar', scroll_i=page, max_scrolls=maximum, reverse=True):
+                    return made
             self._quality_spent=0
             before=sum(targets.values())
             made=self._donate_open_colored_scroll() or made
@@ -274,6 +325,8 @@ class DonationExecutor:
         made = False
         for _ in range(15):
             if self._stopping() or self._counter_unsettled:
+                return made
+            if automatic(self.config) and not self._bar_has_space(bar_roi_key):
                 return made
             frame = self.capture.screenshot()
             if self._stopping() or not self._panel_visible(frame):
@@ -301,9 +354,11 @@ class DonationExecutor:
                 return made
         return made
 
-    def _scroll_bar(self, bar_roi_key: str, *, scroll_i: int, max_scrolls: int) -> bool:
-        """Swipe the bar right. Returns False if stop requested or panel is gone."""
+    def _scroll_bar(self, bar_roi_key: str, *, scroll_i: int, max_scrolls: int, reverse=False) -> bool:
+        """Scroll the bar only while its geometry is verified in the open panel."""
         if self._counter_unsettled:
+            return False
+        if automatic(self.config) and not self._bar_has_space(bar_roi_key):
             return False
         frame = self.capture.screenshot()
         if self._stopping() or not self._panel_visible(frame):
@@ -311,10 +366,21 @@ class DonationExecutor:
         line = self.inventory_parser.bar_swipe_line(frame, bar_roi_key)
         if line is None or self._stopping():
             return False
+        if automatic(self.config):
+            from coc_bot.donation.resource_mode import elixir_is_selected
+            second = self.capture.screenshot()
+            if (self._stopping() or not fresh_pair(self.capture, frame, second)
+                    or not elixir_is_selected(self.config, frame)
+                    or not self._panel_visible(second) or not elixir_is_selected(self.config, second)
+                    or self.inventory_parser.bar_swipe_line(second, bar_roi_key) != line or self._stopping()):
+                return False
         x1, y1, x2, y2 = line
+        if reverse:
+            x1, y1, x2, y2 = x2, y2, x1, y1
         logger.info(
-            "Scrolling {} toward right ({}/{})",
+            "Scrolling {} toward {} ({}/{})",
             bar_roi_key,
+            "left" if reverse else "right",
             scroll_i + 1,
             max_scrolls,
         )
@@ -359,6 +425,22 @@ class DonationExecutor:
 
         return made
 
+    def _bar_has_space(self, key):
+        limit = self._expected_counters.get(key)
+        return bool(limit and limit[0] < limit[1] and self._request_remaining.get(key, 0) > 0)
+
+    def _confirm_slot(self, first, key, target, before):
+        """A moving grid or newly selected payment mode invalidates the proposed tap."""
+        from coc_bot.donation.resource_mode import elixir_is_selected
+        if self._stopping():
+            return False
+        second = self.capture.screenshot()
+        if (self._stopping() or not fresh_pair(self.capture, first, second)
+                or not self._panel_visible(second) or not elixir_is_selected(self.config, second)):
+            return False
+        slots = self.inventory_parser.parse_bar_slots(second, key, identify=getattr(self, '_quality_open', False))
+        return target in slots and not self._stopping() and self._read_counter(second, key) == before
+
     def _tap_colored_slots(self, slots: list[InventorySlot]) -> bool:
         """Never reuse a batch of coordinates after the donation panel closes.
 
@@ -380,6 +462,8 @@ class DonationExecutor:
                     logger.warning("Donation stopped: selected elixir indicator is no longer confirmed")
                     return made
                 key = 'donation_spell_bar' if slot.category == 'spell' else 'donation_troop_bar'
+                if automatic(self.config) and not self._bar_has_space(key):
+                    return made
                 current = self.inventory_parser.parse_bar_slots(frame, key, identify=getattr(self,'_quality_open',False))
                 target = next((s for s in current if s.unit_id == slot.unit_id), None)
                 if target is None:
@@ -387,12 +471,25 @@ class DonationExecutor:
                 if getattr(self,'_quality_open',False) and target.category=='troop':
                     from coc_bot.donation.quality import HOUSING
                     if self._quality_targets.get(target.unit_id,0)<=0 or target.unit_id not in HOUSING:continue
+                expected = HOUSING[target.unit_id] if getattr(self,'_quality_open',False) and target.category=='troop' else None
                 before = self._read_counter(frame, key)
+                if automatic(self.config) and (before is None or before != self._expected_counters.get(key)
+                                               or before[0] >= before[1]):
+                    logger.warning("Automatic donation paused. Expected {} in {}, read {}",
+                                   self._expected_counters.get(key), key, before)
+                    self._counter_unsettled = True
+                    return made
+                if automatic(self.config) and expected and expected > min(
+                        self._request_remaining[key], before[1] - before[0]):
+                    continue
+                if automatic(self.config) and not self._confirm_slot(frame, key, target, before):
+                    self._counter_unsettled = True
+                    logger.warning("Automatic donation stopped because the slot or counter changed")
+                    return made
                 if self._stopping():
                     return made
                 self.input.tap(*target.center, jitter=0)
                 made = True
-                expected = HOUSING[target.unit_id] if getattr(self,'_quality_open',False) and target.category=='troop' else None
                 if not self._counter_advanced(key, before, expected):
                     self._counter_unsettled = True
                     logger.info('Donation counter change unverified for {} (before={}, expected increase={}); returning to chat to check the request',
@@ -431,7 +528,15 @@ class DonationExecutor:
         letters = cv2.findNonZero(255-mask)
         if letters is None:return None
         a,b,c,d = cv2.boundingRect(letters)
-        mask = cv2.copyMakeBorder(mask[b:b+d,a:a+c], 5,5,5,5,cv2.BORDER_CONSTANT,value=255)
+        if automatic(self.config):
+            # Retain antialiasing and normalize digit height before OCR.
+            # Thresholding a 1080p 0/40 directly can turn the 4 into an 8.
+            if d < 8 or c < d or c > 9*d:
+                return None
+            digits = cv2.resize(gray[b:b+d, a:a+c], (round(c*18/d), 18), interpolation=cv2.INTER_AREA)
+            mask = cv2.copyMakeBorder(digits, 6,6,6,6,cv2.BORDER_CONSTANT,value=255)
+        else:
+            mask = cv2.copyMakeBorder(mask[b:b+d,a:a+c], 5,5,5,5,cv2.BORDER_CONSTANT,value=255)
         try:
             value = text(mask, fraction=True, stop=self.stop_check)
         except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -455,7 +560,15 @@ class DonationExecutor:
             if before is None:return False
             after = self._read_counter(frame, key)
             if after and before[1] == after[1] and after[0] > before[0]:
-                return expected is None or after[0]-before[0] == expected
+                if expected is not None and after[0]-before[0] != expected:
+                    return False
+                if automatic(self.config):
+                    delta = after[0] - before[0]
+                    if delta > self._request_remaining.get(key, 0):
+                        return False
+                    self._request_remaining[key] -= delta
+                    self._expected_counters[key] = after
+                return True
         return False
 
     def _finish_donation(self) -> None:

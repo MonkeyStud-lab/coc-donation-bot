@@ -179,7 +179,7 @@ class RequestCapacityParser:
             logger.debug("tesseract not found — EasyOCR only")
 
     @staticmethod
-    def _fraction_on_bar(area):
+    def _fraction_on_bar(area, *, single_bar=False):
         """Require the same native glyphs at two foreground thresholds."""
         from coc_bot.progression.preparation import _capacity_area
         if not area.size or area.shape[0] < 16:
@@ -188,7 +188,10 @@ class RequestCapacityParser:
         area = cv2.resize(area, None, fx=scale, fy=scale)
         hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
         values = []
-        for threshold in (130, 155, 180):
+        # Small castles have one longer, blue bar. At non-native scales the
+        # thin 1 and 9 strokes can vanish at the brighter thresholds.
+        thresholds = (130, 155, 180, 110) if single_bar else (130, 155, 180)
+        for threshold in thresholds:
             mask = cv2.inRange(hsv, (0, 0, threshold), (180, 75, 255))
             value = _capacity_area(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR))
             if value is not None:
@@ -206,7 +209,7 @@ class RequestCapacityParser:
         icon = match(frame, 'chat_troop', bounds)
         if icon:
             x, y, iw, ih = icon
-            troop = self._fraction_on_bar(frame[y:y+ih, x+iw:button.x])
+            troop = self._fraction_on_bar(frame[y:y+ih, x+iw:button.x], single_bar=True)
             if troop and troop[1] in (10, 15, 20):
                 return self._from_donated_totals(troop, (0, 0), (0, 0))
             return None
@@ -232,8 +235,11 @@ class RequestCapacityParser:
         return None
 
     def parse(self, frame: np.ndarray, donate_button: MatchResult, *, fast=False) -> RequestCapacity | None:
+        from coc_bot.vision.donation_interface import automatic
         native = self._horizontal(frame, donate_button)
-        if native is not None:
+        # Automatic setup supports only the counters anchored to this button.
+        # Legacy OCR can include parts of a neighboring chat card.
+        if native is not None or automatic(self.config):
             return native
         if fast:
             h,w=frame.shape[:2];cy=donate_button.center[1]

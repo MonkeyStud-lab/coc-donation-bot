@@ -15,6 +15,7 @@ from coc_bot.donation.capacity_parser import RequestCapacity, RequestCapacityPar
 from coc_bot.donation.request_parser import RequestKind, RequestParser
 from coc_bot.vision.matcher import MatchResult, TemplateMatcher
 from coc_bot.vision.ocr import read_short_label
+from coc_bot.vision.donation_interface import automatic, chat_tab, same_size, scaled_control
 
 
 @dataclass
@@ -54,6 +55,9 @@ class ChatMonitor:
     def _load_donate_button(self) -> np.ndarray | None:
         if self._donate_template is not None:
             return self._donate_template
+        if automatic(self.config):
+            self._donate_template = scaled_control('chat_donate', self.config.frame_width, self.config.frame_height)
+            return self._donate_template
         rel = self.config.templates.get("donate_button")
         if not rel:
             return None
@@ -74,15 +78,18 @@ class ChatMonitor:
             del self._handled[k]
         self._seen = {key: times for key, times in self._seen.items() if now-times[1] < 3600}
 
-    @staticmethod
-    def _card_header(frame, button):
-        from coc_bot.donation.capacity_parser import find_message_bubble
-        box = find_message_bubble(frame, button)
-        if box is None:
-            return None
-        x, y, right, bottom = box
-        header = frame[y:y+(bottom-y)//3, x:x+(right-x)*2//3]
-        if not header.size or header.std() < 10:
+    def _card_header(self, frame, button):
+        if automatic(self.config):
+            from coc_bot.vision.donation_interface import sender_strip
+            header = sender_strip(frame, button)
+        else:
+            from coc_bot.donation.capacity_parser import find_message_bubble
+            box = find_message_bubble(frame, button)
+            if box is None:
+                return None
+            x, y, right, bottom = box
+            header = frame[y:y+(bottom-y)//3, x:x+(right-x)*2//3]
+        if header is None or not header.size or header.std() < 10:
             return None
         return hashlib.blake2s(header.tobytes(), digest_size=12).hexdigest()
 
@@ -91,6 +98,11 @@ class ChatMonitor:
         observed_at = time.time()
         if frame is None:
             frame = self.capture.screenshot()
+        auto = automatic(self.config)
+        if auto:
+            from coc_bot.vision.popups import foreground
+            if not same_size(self.config, frame) or not chat_tab(frame) or foreground(frame).blocked:
+                return None
         template = self._load_donate_button()
         if template is None:
             logger.warning("Donate button template not configured")
@@ -106,7 +118,7 @@ class ChatMonitor:
         matches = self.matcher.find_all(
             search,
             template,
-            threshold=self.config.donate_button_threshold,
+            threshold=max(.90, self.config.donate_button_threshold) if auto else self.config.donate_button_threshold,
             max_matches=5,
         )
         if not matches:
@@ -144,11 +156,14 @@ class ChatMonitor:
                 continue
             capacity = None
             full_capacity_read = False
-            if self.config.parse_request_capacity:
+            if auto or self.config.parse_request_capacity:
                 capacity = self.capacity_parser.parse(frame, adjusted)
                 full_capacity_read = capacity is not None
-                if capacity is None:
+                if capacity is None and not auto:
                     capacity = self.capacity_parser.parse(frame, adjusted, fast=True)
+            if auto and (capacity is None or not capacity.has_remaining):
+                logger.warning("Automatic donations need a readable request with space remaining")
+                continue
             kind = self.request_parser.classify(frame, adjusted, capacity)
             is_specific = kind == RequestKind.SPECIFIC
             if kind == RequestKind.SPECIFIC:
@@ -197,6 +212,12 @@ class ChatMonitor:
         if x1 <= x0 or y1 <= y0:
             return False
         crop = frame[y0:y1, x0:x1]
+        if automatic(self.config):
+            # The template matcher uses grayscale. Reject a dimmed or disabled
+            # copy even when its outline and label still correlate perfectly.
+            model = self._load_donate_button()
+            if model is None or cv2.absdiff(crop, cv2.resize(model, (x1-x0, y1-y0))).mean() > 14:
+                return False
         label = read_short_label(crop, stop_check=self.input.client.stop_check)
         has_trade = bool(label and "trade" in label)
         has_donate = bool(label and "donat" in label)
@@ -218,6 +239,9 @@ class ChatMonitor:
             return True
 
         # Context: troop/spell capacity fractions only exist on donate requests.
+        if automatic(self.config):
+            # A native capacity read is mandatory in find_donate_request.
+            return not has_trade
         if self.config.parse_request_capacity:
             capacity = self.capacity_parser.parse(frame, match, fast=True)
             if capacity is not None:
@@ -270,8 +294,15 @@ class ChatMonitor:
     def verified_fill(self, request):
         if not request.full_capacity_read or not request.card_header or not request.capacity or not request.capacity.has_remaining:
             return False
+        previous = None
         for _ in range(2):
             frame = self.capture.screenshot()
+            if automatic(self.config):
+                from coc_bot.vision.popups import foreground, fresh_pair
+                if (not same_size(self.config, frame) or chat_tab(frame) is None or foreground(frame).blocked
+                        or previous is not None and not fresh_pair(self.capture, previous, frame)):
+                    return False
+                previous = frame
             if self._card_header(frame, request.button_match) != request.card_header:
                 return False
             after = self.capacity_parser.parse(frame, request.button_match)
@@ -282,7 +313,29 @@ class ChatMonitor:
                 return False
         return True
 
-    def open_donation(self, request: DonateRequest) -> None:
+    def open_donation(self, request: DonateRequest) -> bool:
+        if automatic(self.config):
+            from coc_bot.vision.popups import fresh_pair
+            stop = self.input.client.stop_check
+            if stop and stop():
+                return False
+            first = self.capture.screenshot()
+            if stop and stop():
+                return False
+            second = self.capture.screenshot()
+            if not fresh_pair(self.capture, first, second):
+                return False
+            for frame in (first, second):
+                current = self.find_donate_request(frame)
+                if (current is None or current.button_match.center != request.button_match.center
+                        or current.capacity != request.capacity or current.kind != request.kind
+                        or (current.card_header or current.signature) != (request.card_header or request.signature)
+                        or (stop and stop())):
+                    return False
         cx, cy = request.button_match.center
         logger.info("Opening donation panel at ({}, {}), conf={:.2f}", cx, cy, request.button_match.confidence)
-        self.input.tap(cx, cy)
+        if automatic(self.config):
+            self.input.tap(cx, cy, jitter=0)
+        else:
+            self.input.tap(cx, cy)
+        return True

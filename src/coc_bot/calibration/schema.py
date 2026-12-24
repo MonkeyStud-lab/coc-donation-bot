@@ -320,8 +320,18 @@ STEPS: dict[str, CalibrationStep] = {
 }
 
 
+def automatic_part(config: BotConfig, part: CalibrationPart) -> bool:
+    if getattr(config, 'automatic_donations', False) is not True:
+        return False
+    return (part.key in ('frame_width', 'chat_panel', 'chat_requests', 'open_chat',
+                         'clan_chat', 'close_chat', 'chat_request_jump', 'chat_scroll_down', 'donate_button')
+            or any(part in STEPS[key].parts for key in ('donation_panel', 'slot_colors', 'grid')))
+
+
 def part_is_configured(config: BotConfig, part: CalibrationPart) -> bool:
     """Whether a subsection item is present in the current calibration."""
+    if part.key not in ('frame_width', 'chat_panel', 'chat_requests') and automatic_part(config, part):
+        return True
     key = part.key
     if part.kind == "meta":
         if key == "frame_width":

@@ -28,14 +28,24 @@ class DonationLayout:
         import numpy as np
         from coc_bot.vision.battle_menu import _white_label
         h,w=frame.shape[:2]
-        edges=cv2.Canny(frame,70,150)
-        contours,_=cv2.findContours(edges,cv2.RETR_LIST,cv2.CHAIN_APPROX_SIMPLE)
-        cards=[]
-        for contour in contours:
-            x,y,cw,ch=cv2.boundingRect(contour)
-            if not (w*.38<x<w*.91 and y>h*.25 and w*.058<cw<w*.077 and h*.14<ch<h*.17):continue
-            if any(abs(x-a)<8 and abs(y-b)<8 for a,b,_,_ in cards):continue
-            cards.append((x,y,cw,ch))
+        def card_edges(image):
+            edges = cv2.Canny(image, 70, 150)
+            contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+            cards = []
+            for contour in contours:
+                x, y, cw, ch = cv2.boundingRect(contour)
+                if not (w*.38 < x < w*.91 and y > h*.25 and w*.058 < cw < w*.077 and h*.14 < ch < h*.17):
+                    continue
+                if any(abs(x-a) < w*.006 and abs(y-b) < h*.01 for a,b,_,_ in cards):
+                    continue
+                cards.append((x,y,cw,ch))
+            return cards
+
+        cards = card_edges(frame)
+        if 6 <= len(cards) < 10:
+            # At some display scales a one-pixel gap splits a card outline.
+            # Require a complete grid on one pass. Never pool partial results.
+            cards = card_edges(cv2.GaussianBlur(frame, (3, 3), 0))
         if len(cards)<10:return None
         rows=[]
         for y in sorted(c[1] for c in cards):
@@ -47,7 +57,21 @@ class DonationLayout:
         x=first[0][0];dx=float(np.median(np.diff([c[0] for c in first])))
         if not w*.065<dx<w*.08 or not h*.145<stride<h*.18:return None
         label=(x/w,(top-h*.145)/h,(x+w*.245)/w,(top-h*.085)/h)
-        if _white_label(frame,label)!='donationresource':return None
+        # The same title moves down with a short castle. Confirm it next to
+        # the measured card rows before trying the slower text reader.
+        from coc_bot.vision.donation_calibration import _reference
+        title = _reference('title')
+        matched = False
+        if title is not None:
+            left, upper = round(x - w*.005), round(top - h*.155)
+            area = frame[max(0, upper):round(top - h*.08), max(0, left):round(x + w*.245)]
+            target = cv2.resize(title, None, fx=w/1853, fy=h/1048, interpolation=cv2.INTER_AREA)
+            if area.shape[0] >= target.shape[0] and area.shape[1] >= target.shape[1]:
+                values = cv2.matchTemplate(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), target, cv2.TM_CCOEFF_NORMED)
+                _, score, _, (tx, ty) = cv2.minMaxLoc(values)
+                seen = area[ty:ty+target.shape[0], tx:tx+target.shape[1]]
+                matched = score >= .91 and (seen.min(axis=2) > 165).mean() >= .14
+        if not matched and _white_label(frame,label)!='donationresource':return None
         return cls(w,h,(x,top,round(dx*7),round(stride*2)),(0,0,0,0),
                    (round(x+dx*3.9),round(top-h*.16),round(dx),round(h*.09)))
 

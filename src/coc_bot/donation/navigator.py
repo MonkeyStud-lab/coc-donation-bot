@@ -12,6 +12,9 @@ from coc_bot.adb.input import InputController
 from coc_bot.adb.capture import ScreenCapture
 from coc_bot.config import BotConfig
 from coc_bot.auxiliary_recovery import AuxiliaryRecovery
+from coc_bot.vision.donation_interface import (
+    automatic, chat_tab, home_bubble, possible_request, same_size, scaled_control,
+)
 from coc_bot.vision.matcher import MatchResult, TemplateMatcher
 from coc_bot.vision.rois import ROI, roi_center, denormalize_roi
 from coc_bot.vision.screens import BotMode, ScreenClassifier, ScreenType
@@ -273,7 +276,26 @@ class Navigator:
 
         return interrupted_sleep(seconds, self.stop_check)
 
+    def _native_chat_tap(self, frame, locate) -> bool:
+        """Confirm a control twice. Automatic profiles have no coordinate fallback."""
+        from coc_bot.vision.popups import fresh_pair
+        if (self._stopping() or not same_size(self.config, frame)
+                or foreground(frame, self.classifier).blocked):
+            return False
+        point = locate(frame)
+        if point is None or self._stopping():
+            return False
+        second = self.capture.screenshot()
+        if (not fresh_pair(self.capture, frame, second) or locate(second) != point
+                or foreground(second, self.classifier).blocked or self._stopping()):
+            return False
+        self.input.tap(*point, jitter=0)
+        return True
+
     def _open_clan_chat(self, frame: np.ndarray) -> None:
+        if automatic(self.config):
+            self._native_chat_tap(frame, home_bubble)
+            return
         if self.classifier.looks_like_blocking_popup(frame):
             return
         h, w = frame.shape[:2]
@@ -424,6 +446,8 @@ class Navigator:
             self._return_from_global_chat(frame)
             return self.clan_chat_tab_point(frame) is not None
 
+        if automatic(self.config):
+            return self._native_chat_tap(frame, chat_tab)
         point = self.config.tap_points.get("close_chat")
         if point:
             logger.info("Closing clan chat via tap point ({}, {})", point[0], point[1])
@@ -466,6 +490,8 @@ class Navigator:
         if frame is None:
             frame = self.capture.screenshot()
 
+        if (automatic(self.config) and not same_size(self.config, frame)):
+            return
         if foreground(frame, self.classifier).blocked or self._stopping():
             return
         title = donation_header(frame)
@@ -476,7 +502,7 @@ class Navigator:
                 return
             outside = self.config.tap_points.get("tap_outside_donation")
             h, w = frame.shape[:2]
-            if outside and 0 < outside[0] < w * .30 and 0 < outside[1] < h:
+            if not automatic(self.config) and outside and 0 < outside[0] < w * .30 and 0 < outside[1] < h:
                 self.input.tap(*outside, jitter=0)
             else:
                 self.input.back()
@@ -497,6 +523,17 @@ class Navigator:
             )
             return
 
+        if automatic(self.config):
+            from coc_bot.donation.layout import DonationLayout
+            from coc_bot.vision.popups import fresh_pair
+            layout = DonationLayout.detect(frame)
+            if layout is None or self._stopping():
+                return
+            second = self.capture.screenshot()
+            if (fresh_pair(self.capture, frame, second) and not foreground(second, self.classifier).blocked
+                    and layout.agrees(DonationLayout.detect(second)) and not self._stopping()):
+                self.input.back()
+            return
         point = self.config.tap_points.get("tap_outside_donation") or self.config.tap_points.get(
             "close_donation"
         )
@@ -595,21 +632,35 @@ class Navigator:
         Top: request is above the current view. Bottom: request is below.
         When both are visible, pick the highest-confidence match only.
         """
-        candidates: list[MatchResult] = []
-        for region in ("top", "bottom"):
-            match = self._find_in_chat_region(frame, "chat_request_jump", region)
-            if match is not None:
-                candidates.append(match)
-        legacy = self._find_in_chat_region(frame, "chat_scroll_down", "bottom")
-        if legacy is not None:
-            candidates.append(legacy)
-        if candidates:
-            return max(candidates, key=lambda m: m.confidence)
+        auto = automatic(self.config)
+        if not auto:
+            candidates: list[MatchResult] = []
+            for region in ("top", "bottom"):
+                match = self._find_in_chat_region(frame, "chat_request_jump", region)
+                if match is not None:
+                    candidates.append(match)
+            legacy = self._find_in_chat_region(frame, "chat_scroll_down", "bottom")
+            if legacy is not None:
+                candidates.append(legacy)
+            if candidates:
+                return max(candidates, key=lambda m: m.confidence)
         if not self.classifier._clan_chat_anchor_visible(frame):
             return None
+        h, w = frame.shape[:2]
+        if auto:
+            badge = scaled_control('chat_request_jump', w, h)
+            if badge is None:
+                return None
+            # Only the left navigation strip is actionable. An exclamation in
+            # a message or another drawer is not a request control.
+            for top in (.08, .765):
+                match = self.matcher.find_in_roi(frame, badge, [.008, top, .062, .15], threshold=.93)
+                if match is not None:
+                    crop = frame[match.y:match.y+match.height, match.x:match.x+match.width]
+                    if cv2.absdiff(crop, cv2.resize(badge, (match.width, match.height))).mean() <= 18:
+                        return match
         # A scrolled chat can show the native down arrow without an
         # exclamation badge. Older calibrations may lack this arrow.
-        h, w = frame.shape[:2]
         for filename in ('chat-latest-arrow.png', 'chat-latest-arrow-alt.png'):
             if filename not in self._template_cache:
                 self._template_cache[filename] = cv2.imread(str(Path(__file__).with_name('assets') / filename))
@@ -622,6 +673,18 @@ class Navigator:
             if match is not None:
                 return match
         return None
+
+    def _automatic_jump(self, frame):
+        if not self.classifier._clan_chat_anchor_visible(frame) or possible_request(frame):
+            return None
+        match = self._find_request_jump_icon(frame)
+        return match.center if match is not None else None
+
+    def automatic_chat_uncertain(self, frame):
+        """Use after a negative scan. A request or pending jump is not empty chat."""
+        return (automatic(self.config)
+                and (not self.classifier._clan_chat_anchor_visible(frame) or possible_request(frame)
+                     or self._find_request_jump_icon(frame) is not None))
 
     def _jump_icon_location(self, match: MatchResult, frame: np.ndarray) -> str:
         if "chat_panel" not in self.config.rois:
@@ -657,14 +720,18 @@ class Navigator:
 
         cx, cy = jump.center
         where = self._jump_icon_location(jump, frame)
+        if automatic(self.config):
+            if not self._native_chat_tap(frame, self._automatic_jump):
+                return False
+        else:
+            self.input.tap(cx, cy)
         logger.info(
-            "Tapping exclamation at {} of chat to jump to request ({}, {}), conf={:.2f}",
+            "Tapped exclamation at {} of chat to jump to request ({}, {}), conf={:.2f}",
             where,
             cx,
             cy,
             jump.confidence,
         )
-        self.input.tap(cx, cy)
         self._last_jump_at = time.time()
         self._sleep(0.5)
         return True
@@ -690,6 +757,8 @@ class Navigator:
         if self.tap_request_jump_if_visible(frame, has_donate_request=has_donate_request):
             return "jump"
 
+        if automatic(self.config):
+            return "none"
         if self.load_template("chat_request_jump") is None and self.load_template("chat_scroll_down") is None:
             logger.debug(
                 "No donate button in view and no jump icon calibrated "

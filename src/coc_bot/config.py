@@ -128,6 +128,7 @@ class BotConfig:
     gui_practice_mode: bool = False
     data_dir: Path = field(default_factory=lambda: _project_root() / "data")
     templates_dir: Path = field(default_factory=lambda: _project_root() / "data" / "templates")
+    automatic_donations: bool = False
 
     @property
     def calibrated(self) -> bool:
@@ -320,6 +321,7 @@ def load_config(
         state_watchdog_seconds=runtime.get("state_watchdog_seconds", 45),
         frame_width=int(merged.get("frame_width") or 0),
         frame_height=int(merged.get("frame_height") or 0),
+        automatic_donations=calibrated.get("automatic_donations") is True,
         rois=merged.get("rois") or {},
         tap_points=merged.get("tap_points") or {},
         templates=merged.get("templates") or {},
@@ -453,4 +455,6 @@ def save_calibrated(config: BotConfig, path: Path | None = None) -> None:
         "farm_deploy_sequence": normalize_farm_deploy_sequence(config.farm_deploy_sequence),
         "farm_direct_search": config.farm_direct_search,
     }
+    if getattr(config, "automatic_donations", False) is True:
+        payload["automatic_donations"] = True
     _atomic_yaml_dump(path, payload)

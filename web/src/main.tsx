@@ -20,8 +20,8 @@ type Status = {active:boolean; state:string; operation:string|null; activity:str
 type Entry = {id:number; level:string; text:string; at:string};
 type Field = {key:string;label:string;description:string;kind:string;choices:string[];section:string;advanced:boolean;restart_required?:boolean;expert?:boolean};
 type SettingsData = {revision:string;values:Record<string,any>;fields:Field[];themes:any[]};
-type Part = {key:string;label:string;kind:string;configured:boolean;optional:boolean;advanced?:boolean;instructions:string};
-type SetupData = {revision:string;steps:{id:string;label:string;parts:Part[]}[]};
+type Part = {key:string;label:string;kind:string;configured:boolean;optional:boolean;advanced?:boolean;automatic?:boolean;instructions:string};
+type SetupData = {revision:string;automatic?:boolean;can_enable_automatic?:boolean;steps:{id:string;label:string;parts:Part[]}[]};
 type Capture = {id:string;width:number;height:number;revision:string;at:string;taps?:number[][];jitter?:number};
 let csrf='';
 const FIRST_LAUNCH=location.pathname.startsWith('/first-launch');
@@ -93,6 +93,7 @@ function App(){
   });
   const [captureIntent,setCaptureIntent]=useState<Part|null>(null);
   const pendingCapture=useRef(false),logEnd=useRef<HTMLDivElement>(null);
+  const pendingAuto=useRef(false);
   function acceptSession(x:{csrf:string;password_required:boolean}){
     csrf=x.csrf;setPasswordRequired(x.password_required!==false);setSigned(true);
   }
@@ -166,6 +167,29 @@ function App(){
     if(status.result?.id){setCapture(status.result);setEditor(captureIntent);}
     else setNotice(status.error||'Screenshot could not be captured');
   },[status]);
+  useEffect(()=>{
+    if(!pendingAuto.current||status?.active||status?.operation!=='automatic_donations')return;
+    pendingAuto.current=false;
+    const result=status.result;
+    if(!result?.automatic_donations){setNotice(status.error||'Could not verify the chat screen.');return;}
+    const enabled=result.automatic_donations==='enabled';
+    setNotice(`Clan chat verified at ${result.width} × ${result.height}. `+
+      (enabled?'Automatic donation setup saved.':'Your setup is unchanged.'));
+    if(enabled){setQueue([]);setSelected('');attempt(async()=>setSetup(await api('setup')));}
+  },[status]);
+  async function automaticSetup(action:'check'|'enable'|'manual'){
+    if(!setup)return;
+    if(action==='manual'&&!confirm('Back up the automatic setup and switch to manual? You’ll need to finish the donation steps before starting the bot.'))return;
+    setNotice('');
+    await attempt(async()=>{
+      const result=await api('setup/automatic-donations','POST',{action,revision:setup.revision});
+      if(action==='manual'){
+        setSetup(result);setQueue([]);setSelected('');
+        setNotice('Manual setup enabled. Restore the automatic backup from the Library to undo this change.');
+        setBackups(await api('backups'));
+      }else {pendingAuto.current=true;setStatus(result);}
+    });
+  }
   useLayoutEffect(()=>{
     const palette=harborPalette;
     document.documentElement.dataset.interface='harbor';
@@ -189,10 +213,10 @@ function App(){
   const setupSteps=(setup?.steps??[]).map(s=>({...s,parts:s.parts.filter(p=>advancedSetup||!p.advanced)})).filter(s=>s.parts.length);
   function advance(){
     if(queue.length){setSelected(queue[0]);setQueue(queue.slice(1));}
-    else {const all=setupSteps.flatMap(s=>s.parts);if(all.length)setSelected(all[(all.findIndex(p=>p.key===(part?.key||selected))+1)%all.length].key);}
+    else {const all=setupSteps.flatMap(s=>s.parts).filter(p=>!p.automatic);if(all.length)setSelected(all[(all.findIndex(p=>p.key===(part?.key||selected))+1)%all.length].key);}
   }
   function beginSetup(missing:boolean){
-    const keys=setupSteps.flatMap(s=>s.parts).filter(p=>!missing||(!p.configured&&!p.optional)).map(p=>p.key);
+    const keys=setupSteps.flatMap(s=>s.parts).filter(p=>!p.automatic&&(!missing||(!p.configured&&!p.optional))).map(p=>p.key);
     if(!keys.length){setNotice('All required calibration parts are saved');return;}
     setSelected(keys[0]);setQueue(keys.slice(1));
   }
@@ -307,10 +331,24 @@ function App(){
       saveDisabled={!online||busy||savingSettings||!!status?.settings_update||!!status?.manual_control||!!status?.account_pending||accountChanged||!dirty}
       resetDisabled={busy||savingSettings||!!status?.settings_update} save={save} reset={()=>{if(!dirty||confirm('Discard unsaved settings?'))attempt(reload);}}
       edit={editSetting} updateMessage={status?.settings_update}/>}
-    {page==='Setup'&&<><div className="page-actions">
+    {page==='Setup'&&<>
+      {setup&&<section className="auto-donations panel" aria-label="Automatic donation setup">
+        <div><h2>Automatic donation setup {setup.automatic&&<span className="badge configured">On</span>}</h2>
+          <p>{setup.automatic?'Chat and donation controls are detected on screen. Select elixir in Clash before donating. Farming still uses manual setup.':
+            setup.can_enable_automatic?'Open English clan chat with the keyboard closed. The bot checks two screenshots and saves the chat area without tapping. Select elixir in Clash before donating. Farming stays separate.':
+            'Open English clan chat to check compatibility. Your saved calibration stays in place. Automatic setup is available on blank profiles.'}</p>
+          {(status?.active||status?.manual_control||status?.account_pending)&&<p>Finish the current task, stop the bot and release manual control before checking setup.</p>}
+        </div>
+        <div className="auto-actions">
+          <button disabled={locked||status?.account_pending} onClick={()=>automaticSetup('check')}>{status?.active&&status.operation==='automatic_donations'?'Checking chat…':'Check compatibility'}</button>
+          {setup.can_enable_automatic&&<button className="primary" disabled={locked||status?.account_pending} onClick={()=>automaticSetup('enable')}>Use automatic setup</button>}
+          {setup.automatic&&<button disabled={locked||status?.account_pending} onClick={()=>automaticSetup('manual')}>Switch to manual</button>}
+        </div>
+      </section>}
+      <div className="page-actions">
       <label className="toggle"><input type="checkbox" checked={advancedSetup} onChange={e=>{setAdvancedSetup(e.target.checked);setQueue([]);setSelected('');}}/>Advanced</label>
       <span className="item-count">{setupSteps.flatMap(s=>s.parts).filter(p=>p.configured).length} / {setupSteps.flatMap(s=>s.parts).length} configured</span><div className="action-spacer"/>
-      <button disabled={locked||!setup} onClick={()=>beginSetup(false)}>Recalibrate all</button>
+      <button disabled={locked||!setup} onClick={()=>beginSetup(false)}>{setup?.automatic?'Review manual steps':'Recalibrate all'}</button>
       <button className="primary" disabled={locked||!setup} onClick={()=>beginSetup(true)}><Icon name="setup" size={17}/>Set up missing</button>
       {!!queue.length&&<button onClick={()=>setQueue([])}>Exit guided setup</button>}</div>
       <div className="setup"><section className="checklist panel" aria-label="Calibration steps">
@@ -318,9 +356,9 @@ function App(){
       aria-current={part?.key===p.key?'step':undefined} className={part?.key===p.key?'selected':''} onClick={()=>{setSelected(p.key);setQueue([]);}}>
         <span className={p.configured?'complete':'missing'}>{p.configured?<Icon name="check" size={14}/>:<i/>}</span><span>{p.label}</span></button>)}</details>)}
       </section><section className="guide panel">{part?<>
-        <div className="guide-state"><span className={'badge '+(part.configured?'configured':'')}>{part.configured?'Configured':'Not configured'}</span>{part.optional&&<span className="badge">Optional</span>}</div>
-        <h2>{part.label}</h2><p className="instructions">{part.instructions}</p>
-        <div className="toolbar"><button className="primary" disabled={locked} onClick={()=>captureScreen(part)}>Capture screen</button>
+        <div className="guide-state"><span className={'badge '+(part.configured?'configured':'')}>{part.automatic?'Automatic':part.configured?'Configured':'Not configured'}</span>{part.optional&&<span className="badge">Optional</span>}</div>
+        <h2>{part.label}</h2><p className="instructions">{part.automatic?'Automatic setup handles this step. Switch to manual to edit it.':part.instructions}</p>
+        <div className="toolbar">{!part.automatic&&<button className="primary" disabled={locked} onClick={()=>captureScreen(part)}>Capture screen</button>}
         {part.key==='deploy_sequence'&&<button disabled={locked} onClick={()=>captureScreen(part,true)}>Pan and capture</button>}
         <button onClick={advance}>Skip<Icon name="chevron" size={15}/></button>
         </div>

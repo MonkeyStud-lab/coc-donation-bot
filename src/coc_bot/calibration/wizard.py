@@ -23,7 +23,9 @@ from coc_bot.logging_utils import setup_logging
 from coc_bot.vision.rois import normalize_roi
 
 
-from coc_bot.calibration.schema import STEP_IDS, CalibrationPart, CalibrationStep, STEPS, part_is_configured
+from coc_bot.calibration.schema import (
+    STEP_IDS, CalibrationPart, CalibrationStep, STEPS, automatic_part, part_is_configured,
+)
 
 def parent_step_id(tree_iid: str) -> str:
     """Map a tree selection iid (step or step::part) to the wizard --step id."""
@@ -218,6 +220,9 @@ class CalibrationWizard:
         return status
 
     def _step_configured(self, step: CalibrationStep) -> bool:
+        managed = [p for p in step.parts if automatic_part(self.config, p)]
+        if managed:
+            return all(part_is_configured(self.config, p) for p in managed)
         if step.step_id == "home":
             has_open = bool(self.config.tap_points.get("open_chat")) or bool(
                 self.config.templates.get("open_chat")
@@ -289,6 +294,10 @@ class CalibrationWizard:
         for step_id in step_ids:
             if step_id not in handlers:
                 logger.error("Unknown step: {}", step_id)
+                continue
+            if any(automatic_part(self.config, p) and only_part in (None, p.key)
+                   for p in STEPS[step_id].parts):
+                print(f"Skipping {step_id}. Switch to manual donation setup to edit these controls.")
                 continue
             if only_part is not None:
                 valid = {p.key for p in STEPS[step_id].parts}

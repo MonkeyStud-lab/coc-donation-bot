@@ -160,6 +160,10 @@ class ScreenClassifier:
         That icon is only on the village (chat closed). It disappears in battle,
         attack menus, and while clan chat is open — so it is the best home signal.
         """
+        from coc_bot.vision.donation_interface import automatic, same_size, home_bubble
+        if automatic(self.config):
+            return (same_size(self.config, frame) and home_bubble(frame) is not None
+                    and not foreground(frame, self).blocked)
         return self._template_visible(frame, "open_chat") and not foreground(frame, self).blocked
 
     def _is_home_screen(self, frame: np.ndarray) -> bool:
@@ -178,7 +182,11 @@ class ScreenClassifier:
         return False
 
     def _clan_chat_anchor_visible(self, frame: np.ndarray) -> bool:
-        """Calibrated anchor visible in chat but hidden when the donation panel is open."""
+        """Chat anchors must be visible and unobstructed."""
+        from coc_bot.vision.donation_interface import automatic, same_size, chat_tab
+        if automatic(self.config):
+            return (same_size(self.config, frame) and chat_tab(frame) is not None
+                    and not foreground(frame, self).blocked)
         return self._template_visible(frame, "clan_chat") and not foreground(frame, self).blocked
 
     def _in_clan_chat_context(self, frame: np.ndarray) -> bool:
@@ -192,6 +200,9 @@ class ScreenClassifier:
         crop can still match while the drawer is open and would trap navigation
         in a home/open-chat tap loop.
         """
+        from coc_bot.vision.donation_interface import automatic
+        if automatic(self.config):
+            return self._clan_chat_anchor_visible(frame)
         if self._home_attack_chip_visible(frame):
             return False
         # Defeat/victory card sits where chat ROIs are — big green Return Home.
@@ -297,6 +308,14 @@ class ScreenClassifier:
         # are still in chat, not on the donation panel.
         if self._clan_chat_anchor_visible(frame):
             return False
+        from coc_bot.vision.donation_interface import automatic, same_size
+        if automatic(self.config):
+            from coc_bot.donation.layout import DonationLayout
+            from coc_bot.vision.donation_calibration import donation_header
+            # A scrolling grid can disappear under the fixed header. It is
+            # still a panel to close, never authorization to donate.
+            return (same_size(self.config, frame) and not foreground(frame, self).blocked
+                    and (donation_header(frame) is not None or DonationLayout.detect(frame) is not None))
         if self._template_visible(frame, "donation_panel"):
             return True
         if self._donation_resource_title_visible(frame):

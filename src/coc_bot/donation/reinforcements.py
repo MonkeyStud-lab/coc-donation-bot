@@ -21,6 +21,11 @@ def match(frame, name, bounds):
     if ref is None:return None
     scale=frame.shape[1]/1853
     ref=cv2.resize(ref,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
+    # The last pixels of the troop silhouette include the start of the fill
+    # bar. Match only its fixed artwork, keeping the full box for reading digits.
+    full_width = ref.shape[1]
+    if name == 'chat_troop':
+        ref = ref[:, :max(1, full_width - round(6 * scale))]
     region=crop(frame,bounds);rh,rw=ref.shape[:2]
     if region.shape[0]<rh or region.shape[1]<rw:return None
     _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(region,ref,cv2.TM_CCOEFF_NORMED))
@@ -31,7 +36,7 @@ def match(frame, name, bounds):
         smooth=lambda img: cv2.GaussianBlur(img,(0,0),sigma)
         _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(smooth(region),smooth(ref),cv2.TM_CCOEFF_NORMED))
     if score<.97 or abs(float(region[y:y+rh,x:x+rw].mean())-float(ref.mean()))>8:return None
-    return round(bounds[0]*frame.shape[1])+x,round(bounds[1]*frame.shape[0])+y,rw,rh
+    return round(bounds[0]*frame.shape[1])+x,round(bounds[1]*frame.shape[0])+y,full_width,rh
 
 
 def center(box):

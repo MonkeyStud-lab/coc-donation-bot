@@ -33,6 +33,11 @@ class Start(Payload):
     practice: StrictBool = False
 
 
+class AutomaticDonations(Payload):
+    revision: str = Field(min_length=64, max_length=64)
+    action: Literal["check", "enable", "manual"] = "check"
+
+
 class AccountRotation(Payload):
     enabled: StrictBool
     primary_id: str = Field(min_length=32,max_length=32)
@@ -350,6 +355,16 @@ def create_app(service=None, auth_path=None, origins=None, secure_cookie=False,
     def setup():
         with service.lock:
             return checklist()
+
+    @app.post("/api/setup/automatic-donations")
+    def automatic_setup(body: AutomaticDonations):
+        from coc_bot.control.automatic_donations import run_setup, use_manual_setup
+        if body.action == "manual":
+            with service.mutation():
+                return use_manual_setup(body.revision)
+        service.job("automatic_donations", lambda cancel: run_setup(
+            service.session(cancel), cancel, body.revision, body.action == "enable"))
+        return service.snapshot()
 
     @app.get("/api/readiness")
     def readiness():

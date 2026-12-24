@@ -23,6 +23,7 @@ from coc_bot.runtime.game_state import GameState, GameStateMachine
 from coc_bot.runtime.tracker import RuntimeTracker
 from coc_bot.runtime.verification import ActionNeedsReview, UpgradeNeedsReview
 from coc_bot.stop import interrupted_sleep
+from coc_bot.vision.donation_interface import automatic
 from coc_bot.vision.matcher import TemplateMatcher
 from coc_bot.vision.popups import foreground
 from coc_bot.vision.screens import BotMode, ScreenClassifier, ScreenType, MODE_LABELS
@@ -1036,7 +1037,9 @@ class DonationBot:
         self.last_screen = screen.value
         global_chat = screen != ScreenType.DONATION_PANEL and self.navigator.classifier.is_global_chat(
             frame, allow_ocr=False)
-        if (screen in (ScreenType.CLAN_CHAT, ScreenType.DONATION_PANEL) and not global_chat
+        # In the scan loop a leftover donation panel must be closed before
+        # reading chat. Otherwise the bot can scan a covered drawer forever.
+        if (screen == ScreenType.CLAN_CHAT and not global_chat
                 and not foreground(frame, self.navigator.classifier).blocked):
             self._unknown_streak = 0
             return True
@@ -1087,6 +1090,8 @@ class DonationBot:
         request = self.chat_monitor.find_donate_request(frame)
         if request is None:
             self._set_state("scroll_chat")
+            if require_empty and automatic(self.config):
+                return not self.navigator.automatic_chat_uncertain(frame)
             return True
 
         if not self._should_handle_request(request):
@@ -1132,6 +1137,8 @@ class DonationBot:
             # The navigation badge can remain present on quiet chats. Check
             # the destination card before counting or restarting the timer.
             return self._do_scan_chat(require_empty=True)
+        if require_empty and automatic(self.config):
+            return not self.navigator.automatic_chat_uncertain(frame)
         return True
 
     def _do_open_donation(self) -> None:
@@ -1172,7 +1179,10 @@ class DonationBot:
                 self._set_state("scan_chat")
                 return
             self._pending_request = request
-            self.chat_monitor.open_donation(request)
+            if self.chat_monitor.open_donation(request) is False:
+                self._pending_request = None
+                self._set_state("scan_chat")
+                return
             if classifier.wait_for_donation_panel(
                 self.capture,
                 timeout_seconds=self.config.donation_panel_wait_seconds,

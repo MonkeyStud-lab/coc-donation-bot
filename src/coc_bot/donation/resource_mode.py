@@ -15,6 +15,12 @@ def _selection_matches(crop: np.ndarray, template: np.ndarray) -> bool:
 
 
 def elixir_is_selected(config, frame) -> bool:
+    from coc_bot.vision.donation_interface import automatic, same_size, selected_elixir
+    if automatic(config):
+        from coc_bot.donation.layout import DonationLayout
+        from coc_bot.vision.popups import foreground
+        return (same_size(config, frame) and not foreground(frame).blocked
+                and selected_elixir(frame, DonationLayout.detect(frame)))
     relative = config.templates.get("donation_elixir_selected")
     roi = config.rois.get("donation_elixir_selected")
     if not relative or not roi or len(roi) != 4:

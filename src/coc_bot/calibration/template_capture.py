@@ -5,8 +5,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from coc_bot.calibration.picker import pick_interactive
-
 
 def save_template(frame: np.ndarray, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,6 +65,7 @@ def prompt_roi(
     picker shows that exact image. If ``return_frame`` is True, returns
     ``(roi, frame_used)``.
     """
+    from coc_bot.calibration.picker import pick_interactive
     result, used = pick_interactive(frame, label, mode="roi", refresh_cb=refresh_cb)
     if result is not None and len(result) == 4:
         x, y, w, h = (int(v) for v in result)
@@ -92,6 +91,7 @@ def prompt_point(
     refresh_cb=None,
 ) -> tuple[int, int]:
     """Pick a tap point via screenshot popup (preferred) or typed coordinates."""
+    from coc_bot.calibration.picker import pick_interactive
     result, _used = pick_interactive(frame, label, mode="point", refresh_cb=refresh_cb)
     if result is not None and len(result) == 2:
         x, y = int(result[0]), int(result[1])

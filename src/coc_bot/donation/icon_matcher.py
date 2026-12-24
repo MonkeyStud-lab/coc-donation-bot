@@ -10,6 +10,7 @@ from loguru import logger
 
 from coc_bot.config import BotConfig
 from coc_bot.game_data import UnitStats, load_units
+from coc_bot.vision.donation_interface import automatic, supported_size
 from coc_bot.vision.matcher import TemplateMatcher
 
 
@@ -34,13 +35,15 @@ class IconMatcher:
         self._templates: dict[str, np.ndarray] | None = None
 
     def available(self) -> bool:
+        if automatic(self.config):
+            return bool(self._load_templates())
         return self.icons_dir.exists() and any(self.icons_dir.rglob("*.*"))
 
     def _load_templates(self) -> dict[str, np.ndarray]:
         if self._templates is not None:
             return self._templates
         templates: dict[str, np.ndarray] = {}
-        if not self.icons_dir.exists():
+        if not self.icons_dir.exists() and not automatic(self.config):
             logger.debug("Icon pack missing at {}", self.icons_dir)
             self._templates = templates
             return templates
@@ -58,8 +61,15 @@ class IconMatcher:
         # Native donation portraits differ from the standalone game artwork.
         # Inspected cropped references preserve a strict matching threshold.
         for path in (Path(__file__).parents[1]/'vision/assets').glob('donation_unit_*.png'):
-            img=cv2.imread(str(path))
-            if img is not None:templates[path.stem.removeprefix('donation_unit_')]=img
+            img = cv2.imread(str(path))
+            if img is None:
+                continue
+            if automatic(self.config):
+                w, h = self.config.frame_width, self.config.frame_height
+                if not supported_size(w, h):
+                    continue
+                img = cv2.resize(img, None, fx=w/1853, fy=h/1048, interpolation=cv2.INTER_AREA)
+            templates[path.stem.removeprefix('donation_unit_')] = img
 
         logger.info("Loaded {} unit icons from {}", len(templates), self.icons_dir)
         self._templates = templates

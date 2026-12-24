@@ -58,6 +58,42 @@ class WebTests(TestCase):
         self.assertEqual(result.status_code, 200)
         self.headers = {"X-CSRF-Token": result.json()["csrf"]}
 
+    def test_automatic_donations_are_opt_in_exclusive_and_reversible(self):
+        import cv2
+        from types import SimpleNamespace
+        url = '/api/setup/automatic-donations'
+        blank = self.client.get('/api/workspace').json()['setup']
+        self.assertTrue(blank['can_enable_automatic'])
+        body = {'revision': blank['revision'], 'action': 'check'}
+        self.assertEqual(self.client.post(url, json=body).status_code, 403)
+        self.assertEqual(self.client.post(url, headers=self.headers, json=body | {'action': 'unknown'}).status_code, 422)
+        self.service.job('other tool', lambda cancel: cancel.wait(2))
+        self.assertEqual(self.client.post(url, headers=self.headers, json=body).status_code, 409)
+        self.service.stop()
+        self.assertTrue(self.service.controller.wait(3))
+        frame = cv2.imread(str(Path(__file__).parent/'fixtures/requests/auto-chat-controls.png'))
+        capture = SimpleNamespace(screenshot=frame.copy, native_pair=lambda a, b: a is not b)
+        session = SimpleNamespace(capture=capture, config=load_config())
+        with patch.object(self.service, 'session', return_value=session):
+            for action, outcome in [('check', 'compatible'), ('enable', 'enabled')]:
+                reply = self.client.post(url, headers=self.headers, json=body | {'action': action})
+                self.assertEqual(reply.status_code, 200, reply.text)
+                self.assertTrue(self.service.controller.wait(5))
+                status = self.client.get('/api/status').json()
+                self.assertEqual(status['operation'], 'automatic_donations')
+                self.assertEqual(status['result'], {'automatic_donations':outcome, 'width':1853, 'height':1048}, status['error'])
+                self.assertEqual((self.home/'data/calibrated.yaml').exists(), action == 'enable')
+        enabled = self.client.get('/api/workspace').json()['setup']
+        self.assertTrue(enabled['automatic'])
+        self.assertNotEqual(blank['revision'], enabled['revision'])
+        self.assertTrue(any(p['automatic'] for s in enabled['steps'] for p in s['parts']))
+        manual = body | {'action':'manual'}
+        self.assertEqual(self.client.post(url, headers=self.headers, json=manual).status_code, 409)
+        restored = self.client.post(url, headers=self.headers, json=manual | {'revision':enabled['revision']})
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertFalse(restored.json()['automatic'])
+        self.assertFalse(restored.json()['can_enable_automatic'])
+
     def test_popup_review_stays_on_the_archived_profile_and_never_uses_a_device(self):
         from coc_bot.accounts.store import AccountStore, write
         from coc_bot.vision.collection import SmartFrameRecorder

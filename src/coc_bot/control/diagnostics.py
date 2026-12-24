@@ -168,7 +168,8 @@ class DebugSession:
         request = self.chat_monitor.find_donate_request(frame)
         if request is None:
             return "No Donate button found — open clan chat and ensure a request is visible."
-        self.chat_monitor.open_donation(request)
+        if self.chat_monitor.open_donation(request) is False:
+            return "The chat changed or could not be verified. No button was tapped."
         ok = self.classifier.wait_for_donation_panel(
             self.capture, timeout_seconds=self.config.donation_panel_wait_seconds
         )

@@ -1,5 +1,6 @@
 """One bounded, verified chat check, including an off-screen request jump."""
 from coc_bot.stop import interrupted_sleep
+from coc_bot.vision.donation_interface import automatic
 
 
 class ChatCheckUnverified(ValueError):
@@ -34,4 +35,7 @@ def peek_requests(capture, navigator, monitor, stop):
         if not navigator.classifier._clan_chat_anchor_visible(frame):
             raise ChatCheckUnverified('Clan chat changed after the request jump')
         request=monitor.find_donate_request(frame)
+    if (request is None and not stop() and automatic(getattr(monitor, 'config', None))
+            and navigator.automatic_chat_uncertain(frame)):
+        raise ChatCheckUnverified('A possible request or off-screen chat control remains unresolved')
     return request

@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 import cv2
 from coc_bot.config import load_config, project_root, save_calibrated
-from coc_bot.calibration.schema import STEPS, part_is_configured
+from coc_bot.calibration.schema import STEPS, automatic_part, part_is_configured
 from coc_bot.calibration.instructions import part_instruction
 from coc_bot.calibration.grid_math import build_grid_entry, GRID_BAR_ROI_KEYS
 from coc_bot.control.settings import RevisionConflict
@@ -72,6 +72,7 @@ def calibration_revision():
 
 def checklist():
     config = load_config()
+    from coc_bot.control.automatic_donations import can_enable
     # Keep old profiles and the terminal calibrator compatible. These controls
     # remain editable, but current installations do not need them in guided setup.
     advanced = {'home', 'donation_panel', 'chat_scroll_down', 'find_match',
@@ -79,8 +80,10 @@ def checklist():
     if config.farm_engine != 'sequence':
         advanced.add('deploy_sequence')
     return {"revision": calibration_revision(),
+            "automatic": config.automatic_donations, "can_enable_automatic": can_enable(config),
             "steps": [{"id": step.step_id, "label": step.title,
                        "parts": [asdict(p) | {
+                           "automatic": automatic_part(config, p),
                            "configured": part_is_configured(config, p),
                            "advanced": p.key in advanced,
                            "instructions": browser_instruction(step.step_id, p),
@@ -131,6 +134,8 @@ class Captures:
         if part is None:
             raise ValueError("Unknown calibration part")
         config = load_config()
+        if automatic_part(config, part):
+            raise ValueError("Switch to manual donation setup before editing this control.")
         w, h = meta["width"], meta["height"]
         if key == "unranked_battle":
             from coc_bot.vision.battle_menu import direct_match_button

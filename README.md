@@ -192,15 +192,25 @@ the documented installation route; a published registry release is not assumed.
    ```
 
    Replace `ANDROID_IP`. A working connection appears with the word `device`.
-3. **Calibrate the interface.** Stop automation and release manual control.
-   Choose **Setup → Set up missing**. Each part tells you which game screen
-   to open. Capture it, click the requested button or draw its screen area, and
-   save. Select a single part directly when needed; Skip/Cancel preserves its
-   existing calibration. No separate image editor is needed.
+3. **Choose a setup method.** Stop automation and release manual control.
+   - **Automatic donations** work with the standard English landscape interface
+     (roughly 16:9, 1280–2560 pixels wide). Open clan chat, close the keyboard
+     and any popups, then choose **Setup → Check compatibility**. This checks
+     two fresh Android screenshots without tapping or saving anything. It
+     verifies chat only. On a blank profile, choose **Use automatic setup**
+     to repeat the check and save the screen size and chat areas. The bot
+     finds donation controls as it runs. Farming still needs separate setup.
+   - **Manual calibration** is available under **Setup → Set up missing**.
+     Capture the requested screen, select the button or draw its area, then
+     save. Existing profiles retain their calibration. **Switch to manual**
+     backs up an automatic profile in **Library** before removing its two
+     generated chat areas. Finish the manual steps or restore that backup.
 4. **Verify donation resource selection.** Open a real donation request and
-   select elixir. Calibrate both the elixir button position and **Selected elixir
-   indicator**, including the selected button's border/background. Donations
-   are refused if this mode cannot be verified.
+   select elixir. In manual setup, calibrate the elixir button position and
+   **Selected elixir indicator**, including the border and background.
+   Automatic mode checks the selected resource, slot and donor counter before
+   each tap. It skips uncertain controls and stops sending if it cannot verify
+   the counter change. Keep Tesseract installed for the counter checks.
 5. **Back up calibration.** In **Library**, choose **Back up calibration**, then
    **Export** to keep a copy on another device. Restore creates a safety backup
    before applying a saved calibration.

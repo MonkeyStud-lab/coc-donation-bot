@@ -15,6 +15,7 @@ from loguru import logger
 
 from coc_bot.accounts.store import read, write
 from coc_bot.accounts.watch import DonorWatch
+from coc_bot.upgrades.holds import held_by_category, park_payment, payment_held
 
 VISIT_WORK = ('requests', 'upgrades', 'farm', 'builder_base', 'layouts')
 
@@ -99,16 +100,31 @@ class RotationStore:
 
     def held_receipt(self, state, account):
         ledger = read(self.accounts.profile(account)/'data/upgrades/state.json', {})
-        if 'held_payment' in ledger:
-            return ledger['held_payment']
-        held = state['visits'].get(account['id'], {}).get('held_upgrade_at')
+        visit = state['visits'].get(account['id'], {})
+        held = visit.get('held_upgrade_at')
         receipt = ledger.get('pending')
         if held and isinstance(receipt, dict) and receipt.get('at') == held:
             return receipt
-        return None
+        if 'pending' in ledger:
+            return None
+        # Only menus with a verifiable active timer can be reviewed here.
+        # Take turns when more than one payment is awaiting verification.
+        choices = [r for r in (held_by_category(ledger) or {}).values()
+                   if r['kind'] in ('buildings', 'research', 'pets')]
+        for index, item in enumerate(choices):
+            if item['kind'] == visit.get('last_hold_review_kind'):
+                return choices[(index + 1) % len(choices)]
+        return choices[0] if choices else None
 
     def upgrade_held(self, state, account):
-        return 'donating' not in account['roles'] and self.held_receipt(state, account) is not None
+        """Only a legacy, still-pending handoff requires a review-only visit."""
+        if 'donating' in account['roles']:
+            return False
+        held = state['visits'].get(account['id'], {}).get('held_upgrade_at')
+        if not held:
+            return False
+        pending = read(self.accounts.profile(account)/'data/upgrades/state.json', {}).get('pending')
+        return isinstance(pending, dict) and pending.get('at') == held
 
     def review_due(self, state, now, excluded):
         if daytime_donation_watch(state, now):
@@ -267,7 +283,7 @@ class AccountFleet:
         config = self.current.config
         if not getattr(config, 'upgrade_buildings_enabled', False) or getattr(config, 'dry_run', False):
             return False
-        if 'held_payment' in read(config.data_dir/'upgrades/state.json', {}):
+        if payment_held(read(config.data_dir/'upgrades/state.json', {}), 'buildings'):
             return False
         maintenance = read(config.data_dir / 'upgrades/maintenance.json', {})
         if self.clock() < maintenance.get('navigation_retry_at', 0):
@@ -296,7 +312,7 @@ class AccountFleet:
         config = self.current.config
         if not getattr(config, 'upgrade_research_enabled', False) or getattr(config, 'dry_run', False):
             return False
-        if 'held_payment' in read(config.data_dir/'upgrades/state.json', {}):
+        if payment_held(read(config.data_dir/'upgrades/state.json', {}), 'research'):
             return False
         maintenance = read(config.data_dir / 'upgrades/maintenance.json', {})
         if self.clock() < maintenance.get('navigation_retry_at', 0):
@@ -550,21 +566,18 @@ class AccountFleet:
             return None
         # Keep the original intent under the upgrade runners' durable spending
         # guard. A pending device action would also block switch recovery.
-        ledger = read(path, {})
-        if ledger.get('pending') != receipt or 'held_payment' in ledger:
+        ledger = park_payment(read(path, {}), receipt)
+        if ledger is None:
             return None
-        ledger['held_payment'] = ledger.pop('pending')
         write(path, ledger)
-        if 'donating' in account['roles']:
-            logger.warning('Home upgrades held for {} pending review of {}. Donation duty can continue.',
-                           account['nickname'], receipt.get('name'))
-            return receipt
         state = self.rotation.load()
         state['visits'].setdefault(account['id'], {}).update(
             held_upgrade_at=receipt['at'], next_hold_review_at=self.clock()+1800)
-        state.pop('donation_detour', None)
+        if 'donating' not in account['roles']:
+            state.pop('donation_detour', None)
         write(self.rotation.path, state)
-        logger.warning('Upgrade held for {}: {}. Returning to {}', account['nickname'], receipt['name'], main['nickname'])
+        logger.warning('{} payment held for {}: {}. Other upgrade queues remain available.',
+                       receipt['kind'], account['nickname'], receipt['name'])
         return receipt
 
     def _review_held_upgrade(self, account):
@@ -585,16 +598,18 @@ class AccountFleet:
                 or read(cfg.data_dir/'reinforcements/state.json', {}).get('status') in ('send_pending','send_unconfirmed')):
             raise ValueError('Another unfinished action blocks this upgrade review')
         verify_session(bot, bot.should_stop)
-        key = 'held_payment' if 'held_payment' in ledger else 'pending'
-        if bot.should_stop() or ledger.get(key) != receipt:
+        key = 'pending' if 'pending' in ledger else 'held_payment'
+        if bot.should_stop() or runner.state() != ledger:
             return receipt
-        result = runner.reconcile_held(ledger, key=key)
+        result = runner.reconcile_held(ledger, kind=receipt['kind'], key=key)
         state = self.rotation.load()
         visit = state['visits'].setdefault(account['id'], {})
-        if result['status'] == 'recovered':
+        if result['status'] == 'recovered' and 'held_payment' not in runner.state():
             visit.pop('held_upgrade_at', None)
             visit.pop('next_hold_review_at', None)
+            visit.pop('last_hold_review_kind', None)
         else:
+            visit['last_hold_review_kind'] = receipt['kind']
             visit['next_hold_review_at'] = self.clock()+1800
         write(self.rotation.path, state)
         logger.info('Read-only upgrade review for {}: {}', account['nickname'], result['status'])
@@ -724,7 +739,7 @@ class AccountFleet:
                                 self._next = main['id']
                                 self._visit_suspended = True
                             else:
-                                if ('donating' in account['roles'] and not schedule.get('donation_detour')
+                                if (not schedule.get('donation_detour')
                                         and not daytime_donation_watch(schedule, self.clock())
                                         and self.rotation.hold_review_ready(schedule, self.clock(), account)
                                         and not self.current.config.dry_run):

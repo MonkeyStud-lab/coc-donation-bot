@@ -9,6 +9,7 @@ import tempfile
 
 from loguru import logger
 from coc_bot.stop import interrupted_sleep
+from coc_bot.upgrades.holds import for_review, payment_held
 from coc_bot.upgrades.policy import reason
 from coc_bot.upgrades.vision import UpgradeReader, compact
 
@@ -181,9 +182,14 @@ class UpgradeRunner:
         return {'kind':kind,'availability':availability,'balances':balances,
                 'recommendations':choices,'section_complete':end}
 
+    def _active_names(self, frame, kind):
+        if kind == 'pets' or (kind == 'research' and self.home_research):
+            return self.reader.active_names(frame, kind=kind)
+        return self.reader.active_names(frame)
+
     def _pending_running(self, pending, kind, frame):
         if pending.get('kind') != kind: return False
-        active=self.reader.active_names(frame,kind='pets') if kind=='pets' else self.reader.active_names(frame)
+        active=self._active_names(frame, kind)
         available=self.reader.availability(frame,kind)
         # Research and pets each own one slot. Duplicate building names are ambiguous:
         # require a decrease from the saved availability as well as the active name.
@@ -242,22 +248,35 @@ class UpgradeRunner:
         write_json(self.path, state)
         return True
 
-    def reconcile_held(self, state, *, key='held_payment'):
+    def _check_hold(self, state, kind, execute):
+        if not payment_held(state, kind):
+            return None
+        if not execute:
+            return self.reconcile_held(state, kind=kind)
+        return {'status':'needs_review','message':f'An earlier {kind} payment is held for review'}
+
+    def reconcile_held(self, state, *, kind=None, key='held_payment'):
         """Inspect the original purchase once. Keep the durable hold until proof."""
-        receipt = state.get(key)
         blocked = {'status': 'needs_review', 'message': 'Home upgrade payment remains held'}
+        if kind is None and isinstance(state.get(key), dict):
+            kind = state[key].get('kind')
+        if kind not in ('buildings', 'research', 'pets'):
+            return blocked
+        if key == 'pending':
+            # Legacy parked receipts can still be stored as the pending intent.
+            if payment_held(state, kind) or not isinstance(state.get('pending'), dict):
+                return blocked
+            review = state | {'pending':state['pending'].copy()}
+        else:
+            review = for_review(state, kind)
+        receipt = review and review.get('pending')
         if (not isinstance(receipt, dict) or self.stopped() or getattr(self.config, 'dry_run', False)
-                or (key == 'held_payment' and 'pending' in state)
+                or receipt.get('kind') != kind
                 or not receipt.get('name') or type(receipt.get('free_before')) is not int
                 or type(receipt.get('active_before')) is not int):
             return blocked
-        kind = receipt.get('kind')
-        if kind not in ('buildings', 'research', 'pets'):
-            return blocked
         # Both proof routines write only on confirmation. Never put this
         # temporary pending key on disk or enter a purchase routine.
-        review = state.copy()
-        review['pending'] = dict(review.pop(key))
         try:
             try:
                 frame = self.open_menu(kind)
@@ -285,10 +304,8 @@ class UpgradeRunner:
         if kind not in ('buildings','research','pets'): raise ValueError('Unknown upgrade category')
         if self.stopped(): return {'status':'stopped'}
         state=self.state()
-        if 'held_payment' in state:
-            if not execute:
-                return self.reconcile_held(state)
-            return {'status':'needs_review','message':'Home upgrades are held for review of an earlier payment'}
+        if held := self._check_hold(state, kind, execute):
+            return held
         if (type(self) is UpgradeRunner and kind=='buildings' and not state.get('pending')
             and getattr(self.config,'upgrade_lab_priority',False)):
             frame=self.open_menu(kind)
@@ -376,10 +393,7 @@ class UpgradeRunner:
             if self.stopped(): return {'status':'stopped'}
             from coc_bot.upgrades.vision import Candidate
             candidate=Candidate(eligible['name'],eligible['cost'],eligible['currency'],tuple(stable['point']),stable.get('assigned'))
-            if kind == 'pets':
-                active = self.reader.active_names(fresh, kind='pets')
-            else:
-                active = self.reader.active_names(building_top if kind == 'buildings' else fresh)
+            active = self._active_names(building_top if kind == 'buildings' else fresh, kind)
             active_before=sum(name==compact(candidate.name) for name in active)
             self.input.tap(*candidate.point,jitter=0)
             detail_open=True

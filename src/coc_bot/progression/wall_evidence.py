@@ -7,6 +7,7 @@ import uuid
 
 import cv2
 from loguru import logger
+from coc_bot.upgrades.holds import payment_held
 
 # Fixed per-profile limits. A full store of unresolved intents blocks new spending.
 MAX_INTENTS = 4
@@ -52,7 +53,7 @@ def insert_observation(db, intent_id, stage, frame, readings):
 def begin(runner, state, receipt, queue_frames, selection_frame=None):
     """Commit all before evidence before publishing a recoverable payment intent."""
     from coc_bot.upgrades.runner import write_json
-    if state.get('pending'):
+    if 'pending' in state or payment_held(state, 'wall'):
         return {'status': 'needs_review', 'message': 'Existing payment requires review'}
     if getattr(runner, 'inventory_directory', None) != 'builder_base':
         if len(queue_frames) != 2:

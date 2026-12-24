@@ -229,6 +229,21 @@ class Candidate:
         return asdict(self)
 
 
+def _research_timer_name(panel, stop):
+    """Keep the full line height and the timer, excluding the clock icon."""
+    hsv = cv2.cvtColor(panel, cv2.COLOR_BGR2HSV)
+    readings = []
+    for threshold in (200, 205):
+        mask = cv2.inRange(hsv, (0,0,threshold), (180,75,255))
+        letters = cv2.copyMakeBorder(255-mask, 8,8,8,8, cv2.BORDER_CONSTANT, value=255)
+        line = text(letters, stop=stop).strip()
+        match = re.fullmatch(r'(.+?)\s+(\d{1,2}\s*[dhms](?:\s*\d{1,2}\s*[hms])?)', line, re.I)
+        if not match:
+            return None
+        readings.append((compact(match[1]), ''.join(match[2].lower().split())))
+    return readings[0][0] if readings[0] == readings[1] else None
+
+
 class UpgradeReader:
     def __init__(self, stop=None):
         self.stop = stop
@@ -512,6 +527,13 @@ class UpgradeReader:
             return [compact(name)] if name else []
         # Newly started upgrades have only a thin green sliver at the left edge.
         rows=(green.mean(axis=1)/255 > .003).astype(np.uint8)
+        if (kind == 'research' and .05*h <= len(rows) <= .09*h
+                and np.count_nonzero(rows) > h*.023):
+            # The sliver can clip a Barbarian's name. Read the one active
+            # Laboratory line in context before trying the old name crop.
+            name = _research_timer_name(frame[round(h*.07):bottom,round(w*.735):round(w*.979)], self.stop)
+            if name:
+                return [name]
         result=[]; start=None
         for y,value in enumerate(np.append(rows,0)):
             if value and start is None: start=y

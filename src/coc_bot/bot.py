@@ -676,9 +676,12 @@ class DonationBot:
         if not kinds or (not only_kind and time.monotonic()<self._next_upgrade_check):
             return False
         from coc_bot.accounts.store import read, write
+        from coc_bot.upgrades.holds import payment_held
         from coc_bot.upgrades.runner import UpgradeRunner, UpgradeReturnUnverified
-        if 'held_payment' in read(self.config.data_dir/'upgrades/state.json', {}):
-            self._visit_reason = 'Home upgrade payment held for review'
+        ledger = read(self.config.data_dir/'upgrades/state.json', {})
+        kinds = [kind for kind in kinds if not payment_held(ledger, kind)]
+        if not kinds:
+            self._visit_reason = 'Requested upgrade payment held for review'
             return False
         maintenance_path = self.config.data_dir / 'upgrades/maintenance.json'
         maintenance = read(maintenance_path, {})
@@ -719,10 +722,13 @@ class DonationBot:
                     try:
                         result=runner.run(kind,execute=True)
                     except UpgradeReturnUnverified:
+                        if receipt := runner.state().get('pending'):
+                            # The fleet must prove Home and the owner before
+                            # parking this payment. Do not defer unrelated work
+                            # if that independent recovery succeeds.
+                            raise UpgradeNeedsReview(receipt, 'Home navigation failed')
                         maintenance['navigation_retry_at'] = time.time() + 900
                         write(maintenance_path, maintenance)
-                        if receipt := runner.state().get('pending'):
-                            raise UpgradeNeedsReview(receipt, 'Home navigation failed')
                         raise
                     timing['outcome'] = result.get('status', 'unknown')
                 from coc_bot.runtime.verification import log_result

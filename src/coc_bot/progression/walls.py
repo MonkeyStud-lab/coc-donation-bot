@@ -8,6 +8,7 @@ import numpy as np
 from loguru import logger
 from coc_bot.upgrades.vision import crop, text, compact, resource_amount, currency, Candidate
 from coc_bot.upgrades.runner import write_json
+from coc_bot.upgrades.holds import payment_held
 from coc_bot.progression.reader import selected_title, balance_amount
 from coc_bot.progression import wall_evidence
 
@@ -227,7 +228,7 @@ class WallUpgrade:
             save_frame(r.config,'wall-queue-before',second_frame)
             return {'status':'blocked','message':'Wall queue count/target level is unverified; nothing spent'}
         state=r.state()
-        if state.get('pending'):
+        if 'pending' in state or payment_held(state, 'wall'):
             return {'status':'needs_review','message':'Resolve the saved upgrade payment before upgrading walls'}
         from coc_bot.progression.bulk_walls import control,BulkWalls
         last=state.get('last_completed',{})

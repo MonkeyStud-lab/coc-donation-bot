@@ -18,6 +18,33 @@ def screen():
     return np.zeros((1048,1853,3), np.uint8)
 
 
+class ResearchTimerTests(TestCase):
+    @patch('coc_bot.upgrades.vision.text')
+    def test_thin_green_progress_bar_uses_the_whole_laboratory_line(self, read):
+        reader = ProgressionReader()
+        reader._headings = Mock(return_value=[('suggestedupgrades',142,158)])
+        frame = screen()
+        frame[84:129,1369:1372] = (0,190,0)
+        read.side_effect = ['Barbarian 3H 59m', 'Barbarian 3h59M']
+        self.assertEqual(reader.active_names(frame,'research'), ['barbarian'])
+        for call in read.call_args_list:
+            self.assertEqual(call.args[0].shape, (85,468))
+        read.reset_mock()
+        frame[84:129,1369:1372] = 0
+        self.assertEqual(reader.active_names(frame,'research'), [])
+        read.assert_not_called()
+
+    @patch('coc_bot.upgrades.vision.text')
+    def test_unverified_timers_cannot_rescue_a_misread_name(self, read):
+        reader = ProgressionReader()
+        reader._headings = Mock(return_value=[('suggestedupgrades',142,158)])
+        frame = screen()
+        frame[84:129,1369:1372] = (0,190,0)
+        for other in ('Archer 3h 59m', 'Barbarian 3h 9m', 'Barbarian', 'Barbarian 300000'):
+            read.side_effect = ['Barbarian 3h 59m', other, 'Barrbariagn']
+            self.assertNotIn('barbarian', reader.active_names(frame,'research'))
+
+
 class BuildingCardsTests(TestCase):
     def test_long_titles_keep_full_rows_without_including_clipped_edges(self):
         image = screen()

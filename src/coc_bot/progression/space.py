@@ -7,6 +7,7 @@ from pathlib import Path
 from functools import lru_cache
 from coc_bot.upgrades.vision import crop,text,compact,currency,resource_amount
 from coc_bot.upgrades.runner import write_json
+from coc_bot.upgrades.holds import payment_held
 from coc_bot.vision.battle_menu import home_build_control_visible
 from coc_bot.progression.reader import selected_title, balance_amount, counter_digit_variants
 
@@ -145,7 +146,8 @@ class SpaceMaker:
         if before is None or gems is None or before-first['cost']<reserve:
             return {'status':'waiting','message':'Resource/gem balance or removal budget is unverified'}
         state=r.state()
-        if state.get('pending'):return {'status':'needs_review','message':'Previous spending is unresolved'}
+        if 'pending' in state or payment_held(state, 'obstacle'):
+            return {'status':'needs_review','message':'Previous builder spending is unresolved'}
         state['pending']=first|{'kind':'obstacle','phase':'confirming','at':time.time(),
                                  'balance_before':before,'gems_before':gems}
         write_json(r.path,state)

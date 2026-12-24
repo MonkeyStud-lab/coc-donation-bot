@@ -4,6 +4,7 @@ from pathlib import Path
 import time
 import cv2
 from coc_bot.upgrades.vision import crop, Candidate
+from coc_bot.upgrades.holds import payment_held
 from coc_bot.upgrades.runner import write_json
 from coc_bot.progression.reader import balance_amount
 
@@ -148,7 +149,7 @@ class Construction:
     def start(self, row, before):
         r = self.runner
         ledger = r.state()
-        if ledger.get('pending') or 'held_payment' in ledger:
+        if 'pending' in ledger or payment_held(ledger, 'construction'):
             return {'status':'needs_review','message':'An existing payment blocks construction'}
         located = r.find_row(row)
         if located is None: return {'status':'changed','message':'New-building row changed'}
@@ -179,6 +180,9 @@ class Construction:
             if not r.stopped():r.input.tap(*placement['cancel'],jitter=0)
             return {'status':'changed','message':'Placement or resource amount changed'}
         state = r.state()
+        if state != ledger:
+            if not r.stopped():r.input.tap(*placement['cancel'],jitter=0)
+            return {'status':'changed','message':'Payment journal changed during placement'}
         state['pending'] = {'kind':'construction','name':row['name'],'cost':row['cost'],
                             'currency':row['currency'],'balance_before':balance,'at':time.time(),
                             'row':row,'free_before':available[0],'phase':'confirming'}

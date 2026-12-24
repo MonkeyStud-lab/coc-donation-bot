@@ -54,7 +54,9 @@ class RotationTests(unittest.TestCase):
             write(data/'builder_base/upgrades.json', {})
             self.assertEqual(fleet._hold_upgrade(self.other, self.main, receipt), receipt)
             identity.assert_called_once()
-        self.assertIsNone(self.rotation.next_account(100))
+        # The parked research receipt no longer removes the village from
+        # ordinary rotation. It still has independent building work.
+        self.assertEqual(self.rotation.next_account(100), self.other)
         self.assertEqual(self.rotation.load()['visits'][self.other['id']]['held_upgrade_at'], 'start')
         state = self.rotation.load()
         due = state['visits'][self.other['id']]['next_hold_review_at']
@@ -64,6 +66,40 @@ class RotationTests(unittest.TestCase):
             self.assertIsNone(self.rotation.review_due(state, due, self.main['id']))
         write(ledger, {'last_completed':receipt})
         self.assertEqual(self.rotation.next_account(100), self.other)
+
+    def test_parked_receipts_filter_the_affected_queue_only(self):
+        self.configure(task_driven=True, attack_target_per_hour=3)
+        fleet = AccountFleet(self.store, RunOptions(), clock=lambda: 2000)
+        for account in (self.main, self.other):
+            data = self.store.profile(account)/'data'
+            fleet.current = SimpleNamespace(config=SimpleNamespace(data_dir=data, dry_run=False,
+                upgrade_research_enabled=True, upgrade_buildings_enabled=True))
+            for kind in ('research','buildings','construction','wall','obstacle','pets'):
+                with self.subTest(profile=account['nickname'], kind=kind):
+                    write(data/'upgrades/state.json', {'held_payment':dict(kind=kind, name='Held')})
+                    self.assertEqual(fleet._building_check_due(), kind in ('research','pets'))
+                    self.assertEqual(fleet._research_check_due(), kind != 'research')
+                    self.assertFalse(self.rotation.upgrade_held(self.rotation.load(),account))
+
+    def test_two_parked_payments_rotate_reviews_while_legacy_pending_stays_restricted(self):
+        state = self.configure()
+        data = self.store.profile(self.other)/'data'
+        path = data/'upgrades/state.json'
+        lab = dict(kind='research',name='Barbarian',at='first')
+        building = dict(kind='buildings',name='Army Camp',at='second')
+        visit = state['visits'][self.other['id']] = {'held_upgrade_at':'first'}
+        write(path, {'pending':lab})
+        self.assertTrue(self.rotation.upgrade_held(state,self.other))
+        self.assertEqual(self.rotation.held_receipt(state,self.other),lab)
+        write(path, {'held_payment':[lab,building]})
+        self.assertFalse(self.rotation.upgrade_held(state,self.other))
+        self.assertEqual(self.rotation.held_receipt(state,self.other),lab)
+        visit['last_hold_review_kind'] = 'research'
+        self.assertEqual(self.rotation.held_receipt(state,self.other),building)
+        visit['last_hold_review_kind'] = 'buildings'
+        self.assertEqual(self.rotation.held_receipt(state,self.other),lab)
+        write(path, {'held_payment':[dict(kind='construction',name='Bomb'),lab]})
+        self.assertEqual(self.rotation.held_receipt(state,self.other),lab)
 
     def test_construction_preview_blocks_handoff_but_closed_purchase_is_held(self):
         from coc_bot.accounts.store import read

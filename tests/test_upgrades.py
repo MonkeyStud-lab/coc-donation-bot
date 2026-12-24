@@ -335,6 +335,66 @@ class UpgradeRunnerTests(unittest.TestCase):
         self.runner.path.write_text(json.dumps({'pending':pending}))
         return pending
 
+    def test_other_queue_can_spend_once_and_preserves_held_receipt(self):
+        from coc_bot.accounts.store import write
+        for kind, held_kind in [('research','buildings'), ('buildings','research')]:
+            with self.subTest(kind=kind):
+                r = self.runner
+                held = dict(kind=held_kind, name='Held', at='old', phase='confirming')
+                write(r.path, {'held_payment': held})
+                self.report.update(kind=kind)
+                r.reader.menu_kind.return_value = kind
+                r.reader.active_names.return_value = []
+                r.reader.purchase_response.return_value = ('menu', None)
+                r.input.reset_mock()
+                self.assertEqual(r.run(kind,execute=True)['status'], 'started')
+                self.assertEqual(r.state()['held_payment'], held)
+                self.assertEqual(r.state()['last_completed']['kind'], kind)
+                self.assertEqual(r.run(held_kind,execute=True)['status'], 'needs_review')
+                self.assertEqual([c.args for c in r.input.tap.call_args_list], [(10,10),(50,50)])
+
+    def test_second_hold_and_rollback_safe_review_leave_first_hold_untouched(self):
+        from coc_bot.accounts.store import write
+        from coc_bot.upgrades.holds import park_payment
+        b = dict(kind='buildings',name='Army Camp',free_before=2,active_before=0)
+        lab = dict(kind='research',name='Bowler',free_before=1,active_before=0)
+        state = park_payment({'held_payment':b, 'pending':lab},lab)
+        self.assertEqual(state, {'held_payment':[b,lab]})
+        self.assertIsNone(park_payment(state | {'pending':lab},lab))
+        self.assertIsNone(park_payment({'held_payment':b, 'pending':b},lab))
+        r = self.runner
+        write(r.path, state)
+        for kind in ('research','buildings'):
+            self.assertEqual(r.run(kind,execute=True)['status'],'needs_review')
+        r.open_menu.assert_not_called()
+        r.reader.active_names.return_value = ['bowler']
+        r.reader.availability.side_effect = [(0,1),(1,1),(0,1),(0,1)]
+        self.assertEqual(r.run('research')['status'], 'needs_review')
+        self.assertEqual(r.state(), state)
+        self.assertEqual(r.run('research')['status'], 'recovered')
+        self.assertEqual(r.state()['held_payment'], b)
+        self.assertEqual(r.state()['last_completed']['name'], 'Bowler')
+        self.assertNotIn('pending', r.state())
+        r.input.tap.assert_not_called()
+
+    def test_ambiguous_holds_block_both_queues_and_review_cannot_replace_pending(self):
+        from coc_bot.accounts.store import write
+        from coc_bot.progression.runner import ProgressionRunner
+        r = self.runner
+        lab = dict(kind='research',name='Bowler',free_before=1,active_before=0)
+        for bad in (None, [], {}, dict(kind='unknown',name='item'), [lab,lab], [lab,None]):
+            write(r.path, {'held_payment':bad})
+            for runner in (r, ProgressionRunner(r.config,r.capture,r.input,r.nav)):
+                for kind in ('research','buildings'):
+                    self.assertEqual(runner.run(kind,execute=True)['status'], 'needs_review')
+        state = {'held_payment':lab, 'pending':dict(kind='buildings',name='Army Camp')}
+        write(r.path, state)
+        self.assertEqual(r.run('research')['status'],'needs_review')
+        self.assertEqual(r.state(),state)
+        r.open_menu.assert_not_called()
+        r.capture.screenshot.assert_not_called()
+        r.input.tap.assert_not_called()
+
     def test_building_debit_needs_both_worker_and_exact_price_on_two_frames(self):
         r = self.runner
         r.reader.menu_kind.return_value = 'buildings'
@@ -586,6 +646,37 @@ class UpgradeRunnerTests(unittest.TestCase):
 
 
 class UpgradeSchedulingTests(unittest.TestCase):
+    def test_uncertain_return_cannot_delay_other_queue_after_verified_handoff(self):
+        from coc_bot.accounts.store import read
+        from coc_bot.runtime.verification import UpgradeNeedsReview
+        from coc_bot.upgrades.runner import UpgradeReturnUnverified
+        bot = self.make_bot()
+        receipt = dict(kind='research', name='Barbarian', phase='confirming')
+        with patch('coc_bot.upgrades.runner.UpgradeRunner') as runner:
+            runner.return_value.run.side_effect = UpgradeReturnUnverified('Return to Home unclear')
+            runner.return_value.state.return_value = {'pending':receipt}
+            with self.assertRaises(UpgradeNeedsReview) as error:
+                bot._maybe_run_upgrades()
+        self.assertEqual(error.exception.receipt, receipt)
+        self.assertNotIn('navigation_retry_at', read(bot.config.data_dir/'upgrades/maintenance.json', {}))
+
+    def test_held_queue_never_starves_other_queue_or_replays_from_visit_cursor(self):
+        from coc_bot.accounts.store import write
+        for held_kind, allowed in [('research','buildings'), ('buildings','research'),
+                                   ('construction','research'), ('wall','research'), ('obstacle','research')]:
+            with self.subTest(held_kind=held_kind):
+                bot = self.make_bot()
+                bot.config.upgrade_buildings_enabled = True
+                bot._visit = MagicMock()
+                bot._visit.load.return_value = {'started_at':99}
+                data = bot.config.data_dir/'upgrades'
+                write(data/'maintenance.json', {'visit':99,'remaining':['buildings','research']})
+                write(data/'state.json', {'held_payment':dict(kind=held_kind,name='Held')})
+                with patch('coc_bot.upgrades.runner.UpgradeRunner') as runner:
+                    runner.return_value.run.return_value = {'status':'busy'}
+                    self.assertTrue(bot._maybe_run_upgrades())
+                    runner.return_value.run.assert_called_once_with(allowed,execute=True)
+
     def test_fill_builders_after_giving_lab_and_pets_a_turn(self):
         bot=self.make_bot();bot.config.upgrade_buildings_enabled=True;bot.config.upgrade_pets_enabled=True
         with patch('coc_bot.upgrades.runner.UpgradeRunner') as runner:

@@ -86,22 +86,33 @@ class AccountSpeedTests(unittest.TestCase):
         nav = self.nav()
         nav.session.navigator = Mock()
         nav.session.app = Mock()
-        nav.switch_profiles = (Mock(), ('a','b'))
+        nav.session.config = SimpleNamespace(dry_run=False)
+        store = Mock()
+        store.load.return_value = {'active':'a','pending':{'kind':'switch','previous':'a','target':'b'}}
+        nav.switch_profiles = (store, ('a','b'))
         nav.switch_restart_safe = Mock(return_value=False)
         classifier = nav.session.navigator.classifier
         classifier.looks_like_live_replay.return_value = False
+        classifier.looks_like_surrender_dialog.return_value = False
         classifier._template_visible.return_value = True
         frame = nav.frame()
-        with patch('coc_bot.accounts.navigation.time.monotonic', side_effect=[0, 46, 48, 100, 160]):
+        nav.capture.native_pair.return_value = True
+        nav.capture.screenshot.return_value = frame.copy()
+        with patch('coc_bot.accounts.navigation.time.monotonic', return_value=0) as clock:
             self.assertTrue(nav.waiting_for_switch(frame))
-            nav.waiting_for_switch(frame)
+            clock.return_value = 46
+            with self.assertRaisesRegex(SwitchNotReady, 'unfinished action'):
+                nav.waiting_for_switch(frame)
             nav.session.app.force_stop.assert_not_called()
             nav.switch_restart_safe.return_value = True
             changed = np.full_like(frame, 255)
+            clock.return_value = 48
             nav.waiting_for_switch(changed)
             nav.session.app.force_stop.assert_not_called()
-            nav.capture.screenshot.return_value = changed
+            clock.return_value = 100
+            nav.capture.screenshot.return_value = changed.copy()
             nav.waiting_for_switch(changed)
+            clock.return_value = 160
             nav.waiting_for_switch(changed)
         nav.session.app.force_stop.assert_called_once()
         nav.session.app.launch.assert_called_once()

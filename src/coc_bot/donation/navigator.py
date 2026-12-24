@@ -460,8 +460,35 @@ class Navigator:
 
     def close_donation_panel(self, frame: np.ndarray | None = None) -> None:
         """Close donation panel by tapping outside it (CoC has no X button)."""
+        from coc_bot.vision.donation_calibration import confirm_donation_header, donation_header
+        if self._stopping():
+            return
         if frame is None:
             frame = self.capture.screenshot()
+
+        if foreground(frame, self.classifier).blocked or self._stopping():
+            return
+        title = donation_header(frame)
+        if title is not None:
+            # The scrolled troop grid can invalidate the slot detector. The
+            # fixed header can authorize leaving, never another donation.
+            if confirm_donation_header(self.capture, self.classifier, frame, title, self._stopping) is None:
+                return
+            outside = self.config.tap_points.get("tap_outside_donation")
+            h, w = frame.shape[:2]
+            if outside and 0 < outside[0] < w * .30 and 0 < outside[1] < h:
+                self.input.tap(*outside, jitter=0)
+            else:
+                self.input.back()
+            if not self._sleep(.45):
+                after = self.capture.screenshot()
+                if donation_header(after) is not None:
+                    logger.warning("Donation panel is still visible after dismissal")
+                elif self.classifier._clan_chat_anchor_visible(after):
+                    logger.info("Clan chat verified after closing the donation panel")
+                else:
+                    logger.info("Donation panel exit unconfirmed, rechecking the destination")
+            return
 
         if not self.classifier.is_donation_panel(frame):
             logger.debug(

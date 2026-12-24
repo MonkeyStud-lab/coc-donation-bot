@@ -346,9 +346,79 @@ class AccountNavigator:
                     return False
         return True
 
+    def require_idle_recovery(self):
+        """Re-read the live journals and switch intent immediately before input."""
+        from coc_bot.accounts.startup import idle_for_restart
+        self.check()
+        profiles = getattr(self, 'switch_profiles', None)
+        if not (profiles or self.allow_popup_restart) or self.session.config.dry_run:
+            raise PopupBlocked('Automatic account recovery is disabled for this session')
+        if profiles:
+            if not self.switch_restart_safe():
+                raise PopupBlocked('An unfinished action blocks account recovery')
+            store, ids = profiles
+            current = store.load()
+            intent = current.get('pending') or {}
+            if (intent.get('kind') != 'switch' or current['active'] != ids[0]
+                    or ids != (intent.get('previous'), intent.get('target'))):
+                raise ValueError('Saved switch changed during recovery')
+        elif not idle_for_restart(self.session.config):
+            raise PopupBlocked('An unfinished action blocks account recovery')
+        self.check()
+
+    def check_restart_screen(self, frame, *, verified_donation=False):
+        from coc_bot.vision.battle_menu import active_battle_ready, battlefield_ready
+        classifier = self.session.navigator.classifier
+        self.check()
+        # Orange and green troop art can trip the coarse surrender colour
+        # test. A real two-button prompt always takes foreground precedence.
+        if (foreground(frame, classifier).blocked or classifier.looks_like_live_replay(frame)
+                or (not verified_donation and classifier.looks_like_surrender_dialog(frame))
+                or battlefield_ready(frame, stop_check=self.stop)
+                or active_battle_ready(frame, stop_check=self.stop)):
+            raise PopupBlocked('A battle or foreground prompt blocks relaunch')
+        self.check()
+
+    def recover_donation_panel(self, frame):
+        """A handoff can start while the last donation panel is still open."""
+        from coc_bot.vision.donation_calibration import confirm_donation_header, donation_header
+        if not (self.allow_popup_restart or getattr(self, 'switch_profiles', None)):
+            return False
+        title = donation_header(frame)
+        if title is None:
+            return False
+        if getattr(self, '_panel_relaunched', False):
+            raise PopupBlocked('Donation panel persisted after relaunch. Account verification is pending.')
+        tried = getattr(self, '_panel_close_sent', False)
+        if tried and interrupted_sleep(3, self.stop):
+            self.check()
+        classifier = self.session.navigator.classifier
+        fresh = confirm_donation_header(self.capture, classifier, frame, title, self.stop)
+        if fresh is None:
+            self.check()
+            # A changing screen needs a new decision, never an old coordinate.
+            if getattr(self, '_panel_unconfirmed', False):
+                raise PopupBlocked('Donation panel did not settle on independent captures')
+            self._panel_unconfirmed = True
+            return True
+        if not tried:
+            self.require_idle_recovery()
+            self._panel_close_sent = True
+            logger.info('Verified open donation panel before account identification, closing once with Back')
+            self.input.back()
+        else:
+            self.check_restart_screen(fresh, verified_donation=True)
+            self.require_idle_recovery()
+            self._panel_relaunched = True
+            self._loading_relaunched = True
+            logger.warning('Donation panel stayed open after Back, relaunching Clash once before checking identity')
+            self.session.app.force_stop()
+            self.check()
+            self.session.app.launch()
+        return True
+
     def recover_home_popup(self, frame, view=None):
         """An opaque village prompt may justify a restart, never a guessed identity."""
-        from coc_bot.accounts.startup import idle_for_restart
         from coc_bot.progression.home import stalled_home_popup
         from coc_bot.vision.notices import dimmed_home_popup
         profiles = getattr(self, 'switch_profiles', None)
@@ -374,18 +444,7 @@ class AccountNavigator:
         if not stalled_home_popup(frame, fresh, classifier, self.stop):
             self.check()
             raise PopupBlocked('The popup or battle state changed. No restart was sent.')
-        if self.session.config.dry_run or not self.switch_restart_safe():
-            raise PopupBlocked('An unfinished action or practice mode blocks popup recovery')
-        if profiles:
-            store, ids = profiles
-            current = store.load()
-            intent = current.get('pending') or {}
-            if (intent.get('kind') != 'switch' or current['active'] != ids[0]
-                    or ids != (intent.get('previous'), intent.get('target'))):
-                raise ValueError('Saved switch changed during popup recovery')
-        elif not idle_for_restart(self.session.config):
-            raise PopupBlocked('An unfinished action blocks popup recovery')
-        self.check()
+        self.require_idle_recovery()
         self._popup_relaunched = True
         logger.warning('Unknown popup over the village — relaunching Clash once before identity verification')
         self.session.app.force_stop()
@@ -427,7 +486,7 @@ class AccountNavigator:
         return True
 
     def waiting_for_switch(self, frame):
-        if not getattr(self, 'switch_profiles', None):
+        if not (getattr(self, 'switch_profiles', None) or self.allow_popup_restart):
             return False
         classifier = self.session.navigator.classifier
         if classifier.looks_like_live_replay(frame) is True:
@@ -445,13 +504,16 @@ class AccountNavigator:
             raise PopupBlocked('Clash is still on the same loading screen after relaunch. Check for a required update.')
         elif now - since >= 45 and not getattr(self, '_loading_relaunched', False):
             fresh = self.frame()
-            if (classifier._template_visible(fresh, 'loading') is True
-                    and cv2.absdiff(cv2.resize(fresh, (64, 36), interpolation=cv2.INTER_AREA), stamp).mean() <= 2
-                    and self.switch_restart_safe()):
-                self.check()
+            if (fresh_pair(self.capture, frame, fresh)
+                    and not foreground(fresh, classifier).blocked
+                    and classifier.looks_like_live_replay(fresh) is not True
+                    and classifier._template_visible(fresh, 'loading') is True
+                    and cv2.absdiff(cv2.resize(fresh, (64, 36), interpolation=cv2.INTER_AREA), stamp).mean() <= 2):
+                self.check_restart_screen(fresh)
+                self.require_idle_recovery()
                 self._loading_relaunched = True
                 self._loading_since = None
-                logger.warning('Saved account loading screen unchanged for 45s; relaunching Clash once')
+                logger.warning('Clash loading screen unchanged for 45s, relaunching once before checking identity')
                 self.session.app.force_stop()
                 self.check()
                 self.session.app.launch()
@@ -475,7 +537,8 @@ class AccountNavigator:
         for _ in range(200):
             if time.monotonic()-started>360:raise SwitchNotReady('Account notices did not finish; verification remains pending')
             view = foreground(frame, nav.classifier)
-            if recover_home_overlay(nav,frame,view=view):unknown=0
+            if not view.blocked and self.recover_donation_panel(frame):unknown=0
+            elif recover_home_overlay(nav,frame,view=view):unknown=0
             elif self.recover_home_popup(frame, view):unknown=0
             elif self.waiting_for_switch(frame):unknown=0
             elif reward_reveal_visible(frame):unknown=0  # Native reward animation; no input.
@@ -513,10 +576,10 @@ class AccountNavigator:
                     if self.recover_stalled_bank(frame,time.monotonic()-started):unknown=0
                     else:
                         self.log_switch_frame('menu timeout', frame)
-                        raise SwitchNotReady('The game has not finished reloading. Return home in Live view and retry.')
+                        raise SwitchNotReady('No familiar village or menu was visible in 20 checks. Account verification is pending.')
             if interrupted_sleep(1,self.stop):self.check()
             frame=self.frame()
-        else:raise SwitchNotReady('The game has not finished reloading. Return home in Live view and retry.')
+        else:raise SwitchNotReady('The village did not settle during account verification.')
         if find(frame, 'switch_heading', (.71, .30, 1, .48)):
             self.button('switch_close', (.94, 0, 1, .12))
             frame = self.frame()

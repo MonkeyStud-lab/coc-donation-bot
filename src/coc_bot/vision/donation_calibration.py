@@ -1,8 +1,9 @@
-"""Read-only donation setup proposals from generic, visible interface anchors.
+"""Read-only donation panel recognition from fixed interface anchors.
 
 This is a conservative reference localizer, not the learned screen classifier or
 a general object detector. It never reads saved calibration or issues game input.
-Only the inspected English 7-column, two-troop-row/one-spell-row layout is offered.
+Only the full English layout is offered for calibration. A partial layout may
+still have enough fixed controls to recognize the panel for dismissal.
 """
 from functools import lru_cache
 from pathlib import Path
@@ -35,6 +36,57 @@ REGIONS = {
 def _reference(name):
     return cv2.imread(str(Path(__file__).with_name("assets") / f"donation_{name}.png"),
                       cv2.IMREAD_GRAYSCALE)
+
+
+def donation_header(frame):
+    """Locate a foreground donation panel for dismissal only, even mid-scroll.
+
+    Short castles move the header down and omit the spell row. Neither the
+    moving card grid nor a saved chat anchor is evidence that the panel closed.
+    """
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8 or frame.ndim != 3
+            or frame.shape[2] != 3 or frame.shape[0] < 360 or frame.shape[1] < 640
+            or not 1.55 <= frame.shape[1] / frame.shape[0] <= 2.05):
+        return None
+    scale = 1853 / frame.shape[1]
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    if scale != 1:
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+
+    def match(name, left, top, right, bottom):
+        ref = _reference(name)
+        region = gray[top:bottom, left:right]
+        if ref is None or any(a < b for a, b in zip(region.shape, ref.shape)):
+            return None
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, ref, cv2.TM_CCOEFF_NORMED))
+        if score < .90:
+            return None
+        return left + x, top + y
+
+    title = match('title', 660, 35, 1260, 455)
+    if title is None:
+        return None
+    x, y = title
+    # Correlation alone also matches the dimmed panel under an Android dialog.
+    if (gray[y:y+43, x:x+405] > 165).mean() < .15:
+        return None
+    if (match('troops', x-36, y+84, x+181, y+140) is None
+            or match('gem', x+765, y-28, x+870, y+74) is None):
+        return None
+    return title
+
+
+def confirm_donation_header(capture, classifier, first, title, stop):
+    """Return the second independent observation, or None on any conflict."""
+    from coc_bot.vision.popups import foreground, fresh_pair
+    if title is None or stop() or foreground(first, classifier).blocked:
+        return None
+    second = capture.screenshot()
+    if (not stop() and fresh_pair(capture, first, second)
+            and not foreground(second, classifier).blocked
+            and donation_header(second) == title and not stop()):
+        return second
+    return None
 
 
 def suggest_donation(frame):

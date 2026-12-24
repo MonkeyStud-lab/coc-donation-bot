@@ -15,7 +15,10 @@ def unresolved(config):
 
 
 def idle_for_restart(config):
+    draft = read(config.data_dir/'layouts/state.json', {}).get('draft') or {}
     return not (unresolved(config)
+                or draft.get('placement') or draft.get('payment')
+                or read(config.data_dir/'builder_base/setup.json', {}).get('pending_payment')
                 or read(config.data_dir/'builder_base/upgrades.json', {}).get('pending')
                 or read(config.data_dir/'reinforcements/state.json', {}).get('status')
                 in ('send_pending', 'send_unconfirmed'))

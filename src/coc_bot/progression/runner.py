@@ -78,9 +78,12 @@ class ProgressionRunner(UpgradeRunner):
             raise ValueError('Laboratory tab changed during inventory')
         if self.reader.unfiltered_top(fresh):
             return fresh
+        empty = all(self.reader.availability(view, 'research') == (1,1)
+                    and not self.reader.rows(view, verified_kind='research') for view in (frame, fresh))
+        if empty and all(self.reader.research_complete_label(view) for view in (frame, fresh)):
+            raise ResearchUnavailable('Laboratory reports all upgrades complete at the current level')
         save_frame(self.config, 'research-without-suggestions', fresh)
-        if all(self.reader.availability(view, 'research') == (1,1)
-               and not self.reader.rows(view, verified_kind='research') for view in (frame, fresh)):
+        if empty:
             raise ResearchUnavailable('No research rows visible on two Laboratory checks; retrying next visit')
         raise ValueError('Laboratory list heading is unverified; no research selected')
 

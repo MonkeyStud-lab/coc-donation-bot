@@ -180,6 +180,7 @@ class LaboratoryStartTests(TestCase):
         self.runner.reader.menu_kind.return_value = 'research'
         self.runner.reader.availability.return_value = (1,1)
         self.runner.reader.unfiltered_top.return_value = False
+        self.runner.reader.research_complete_label.return_value = False
         self.runner.reader.rows.return_value = []
         self.first = screen()
         self.second = screen()
@@ -190,6 +191,31 @@ class LaboratoryStartTests(TestCase):
         with self.assertRaisesRegex(ResearchUnavailable, 'No research rows'):
             self.runner.scan(self.first, 'research')
         self.assertEqual(self.runner.reader.rows.call_count, 2)
+        self.runner.input.tap.assert_not_called()
+        self.runner.input.swipe.assert_not_called()
+
+    @patch('coc_bot.progression.reader.text')
+    def test_completion_label_requires_the_whole_notice(self, read):
+        reader = ProgressionReader()
+        read.side_effect = ['All  UpgRades Complete', 'Upgrades Complete', 'Not All Upgrades Complete', '']
+        self.assertTrue(reader.research_complete_label(self.first))
+        for _ in range(3):
+            self.assertFalse(reader.research_complete_label(self.first))
+
+    def test_completed_lab_needs_two_empty_lists_and_two_notices(self):
+        from coc_bot.progression.runner import ResearchUnavailable
+        label = self.runner.reader.research_complete_label
+        label.side_effect = [True, True, True, False]
+        with self.assertRaisesRegex(ResearchUnavailable, 'all upgrades complete'):
+            self.runner.scan(self.first, 'research')
+        self.assertIs(label.call_args_list[0].args[0], self.first)
+        self.assertIs(label.call_args_list[1].args[0], self.second)
+        with self.assertRaisesRegex(ResearchUnavailable, 'No research rows'):
+            self.runner.scan(self.first, 'research')
+        self.runner.reader.rows.return_value = [dict(name='Goblin', cost=45000)]
+        with self.assertRaisesRegex(ValueError, 'heading is unverified'):
+            self.runner.scan(self.first, 'research')
+        self.assertEqual(label.call_count, 4)
         self.runner.input.tap.assert_not_called()
         self.runner.input.swipe.assert_not_called()
 

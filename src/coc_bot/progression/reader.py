@@ -221,6 +221,12 @@ class ProgressionReader(UpgradeReader):
     def wall_digit_templates(self):
         return {}
 
+    def research_complete_label(self, frame):
+        """Read the centered notice on an already verified, empty Army Upgrades tab."""
+        tile = crop(frame, (.74,.49,.995,.532))
+        letters = cv2.inRange(cv2.cvtColor(tile,cv2.COLOR_BGR2HSV), (0,0,172), (180,77,255))
+        return ' '.join(text(255-letters, stop=self.stop).lower().split()) == 'all upgrades complete'
+
     def research_locked(self, frame):
         """Recognize the actual padlock in the Research tab, not a missing list."""
         if self.menu_kind(frame) != 'buildings':return False

@@ -4,13 +4,16 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
+import os
 from pathlib import Path
 import re
 import shutil
 import tempfile
-import os
 import threading
 import uuid
+
+from coc_bot.accounts.backup_retention import STAMP, backup_directory, prune_account_backups
 
 ROLES = ('donating', 'farming', 'upgrading', 'builder_base')
 TAG = re.compile(r'^#[0289PYLQGRJCUV]{5,15}$')
@@ -58,8 +61,8 @@ def roles(value):
 def backup(root):
     """Checksum-verified settings/calibration/transaction snapshot; no screenshots."""
     root = Path(root).resolve()
-    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-    destination = root/'data/account_backups'/stamp
+    stamp = datetime.now(timezone.utc).strftime(STAMP)
+    destination = backup_directory(root) / stamp
     destination.mkdir(parents=True)
     manifest = {}
     for name in ('calibrated.yaml', 'user_settings.yaml', 'runtime_state.json', 'account.json',
@@ -83,6 +86,11 @@ def backup(root):
                 raise ValueError('Account backup checksum failed')
             manifest[str(relative)] = digest
     write(destination/'manifest.json', manifest)
+    try:
+        prune_account_backups(root, just_saved=destination)
+    except (OSError, ValueError, RuntimeError):
+        # Retention is housekeeping. A valid new snapshot is still usable.
+        logging.getLogger(__name__).warning('Could not expire older account backups', exc_info=True)
     return destination
 
 

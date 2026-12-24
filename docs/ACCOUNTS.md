@@ -150,8 +150,13 @@ profile to a different loaded village.
 The registry is `data/accounts/registry.json`; rotation settings and per-account
 due times are in `data/accounts/rotation.json`. Additional profiles live under
 `data/accounts/profiles/<id>/`. The original profile remains in the installation
-root. Account registration backups are in `data/account_backups/<timestamp>/`,
-with a SHA-256 manifest. These folders are ignored by Git.
+root. Each profile has its own `data/account_backups/<timestamp>/` directory
+with a SHA-256 manifest for each snapshot. These folders are ignored by Git.
+After a successful backup, the bot keeps the five newest snapshots per profile
+by UTC timestamp. It checks the five before removing older verified copies.
+Incomplete or modified copies are left for review. Cleanup waits for active
+layout or Builder Base setup recovery to finish. Old registration records can
+still show the timestamp of a snapshot that has expired.
 Account snapshots also preserve learned progression troop portraits and the last
 prepared army, so restoring settings does not discard those verified identities.
 

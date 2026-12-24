@@ -24,6 +24,7 @@ from coc_bot.donation.chat_check import ChatCheckUnverified, peek_requests
 from coc_bot.donation.chat_monitor import ChatMonitor
 from coc_bot.donation.executor import DonationExecutor
 from coc_bot.donation.icon_matcher import IconMatcher
+from coc_bot.donation.inventory import InventorySlot
 from coc_bot.donation.navigator import Navigator
 from coc_bot.donation.resource_mode import elixir_is_selected
 from coc_bot.vision.donation_interface import chat_areas, chat_tab, home_bubble, reference
@@ -55,6 +56,12 @@ def home():
 
 def panel():
     return cv2.imread(str(CARDS / 'troop-only-open.png'))
+
+
+def request_strip(name):
+    frame = chat()
+    frame[819:897, 32:650] = cv2.imread(str(CARDS / name))
+    return frame
 
 
 def jump_chat(y, x=44):
@@ -462,10 +469,53 @@ class AutomaticDonations(TestCase):
         self.assertEqual(executor._quality_spent, 10)
         self.assertFalse(executor._counter_unsettled)
 
+    def test_two_counters_distinguish_empty_troops_from_spell_only(self):
+        for name, available in [('empty-troops-and-spell.png', 25), ('full-troops-empty-spell.png', 0)]:
+            frame = request_strip(name)
+            for w, h in ((1280, 720), (1366, 768), (1440, 810), (1600, 900), (1853, 1048),
+                         (1920, 1080), (2048, 1152), (2304, 1296), (2560, 1440)):
+                with self.subTest(name=name, width=w):
+                    f = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA)
+                    config = replace(self.config, frame_width=w, frame_height=h, rois=chat_areas(w, h, chat_tab(f)))
+                    request = ChatMonitor(config, Frames(f), self.input).find_donate_request(f)
+                    self.assertIsNotNone(request)
+                    self.assertTrue(request.full_capacity_read)
+                    self.assertEqual(request.capacity, RequestCapacity(available, 25, 1, 1, 0, 0))
+        self.assertFalse(self.input.method_calls)
+
+    def test_two_counters_require_wide_troop_bar_and_readable_spell_count(self):
+        no_cart = chat(True)
+        no_cart[831:889, 334:456] = 48
+        no_spell_count = request_strip('empty-troops-and-spell.png')
+        no_spell_count[834:882, 391:450] = 48
+        no_flasks = request_strip('full-troops-empty-spell.png')
+        no_flasks[830:886, 330:389] = 48
+        for frame in (no_cart, no_spell_count, no_flasks):
+            monitor = ChatMonitor(self.config, Frames(frame), self.input)
+            self.assertIsNone(monitor.find_donate_request(frame))
+        self.assertFalse(self.input.method_calls)
+
+    def test_full_troop_bar_permits_only_the_remaining_spell(self):
+        frame = request_strip('full-troops-empty-spell.png')
+        request = ChatMonitor(self.config, Frames(frame), self.input).find_donate_request(frame)
+        p = cv2.imread(str(CARDS / 'specific-request.png'))
+        executor = DonationExecutor(self.config, Frames(p), self.input)
+        # Simulate one available spell and a donor with room for three.
+        spell = InventorySlot('lightning', 1, (840, 740), 'spell')
+        with patch.object(executor.inventory_parser, 'parse_bar_slots', return_value=[spell]) as slots, \
+                patch.object(executor, '_read_counter', side_effect=[(0, 3)] * 4 + [(1, 3)]) as counter, \
+                patch.object(executor, '_finish_donation'):
+            self.assertTrue(executor.donate_for_request(is_specific=False, capacity=request.capacity))
+        for call in slots.call_args_list + counter.call_args_list:
+            self.assertEqual(call.args[1], 'donation_spell_bar')
+        self.input.tap.assert_called_once_with(*spell.center, jitter=0)
+        self.assertEqual(executor._request_remaining['donation_spell_bar'], 0)
+        self.assertEqual(executor._expected_counters, {'donation_spell_bar': (1, 3)})
+        self.assertFalse(executor._counter_unsettled)
+
     def test_partly_filled_troop_bar_excludes_a_balloon_that_will_not_fit(self):
         # An actual 19/20 request. The filled blue bar touches the silhouette.
-        frame = chat()
-        frame[819:897, 32:650] = cv2.imread(str(CARDS / 'partial-troop-bar.png'))
+        frame = request_strip('partial-troop-bar.png')
         for w in (1280, 1366, 1440, 1600, 1853, 1920, 2048, 2304, 2560):
             with self.subTest(width=w):
                 h = round(w * 1048 / 1853)

@@ -21,11 +21,12 @@ def match(frame, name, bounds):
     if ref is None:return None
     scale=frame.shape[1]/1853
     ref=cv2.resize(ref,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
-    # The last pixels of the troop silhouette include the start of the fill
-    # bar. Match only its fixed artwork, keeping the full box for reading digits.
+    # The fill bar overlaps the right side of both troop icons. Match only
+    # fixed artwork, keeping the full box for reading digits.
     full_width = ref.shape[1]
-    if name == 'chat_troop':
-        ref = ref[:, :max(1, full_width - round(6 * scale))]
+    margin = {'chat_troop': 6, 'chat_sword': 8}.get(name)
+    if margin:
+        ref = ref[:, :max(1, full_width - round(margin * scale))]
     region=crop(frame,bounds);rh,rw=ref.shape[:2]
     if region.shape[0]<rh or region.shape[1]<rw:return None
     _,score,_,(x,y)=cv2.minMaxLoc(cv2.matchTemplate(region,ref,cv2.TM_CCOEFF_NORMED))

@@ -199,7 +199,9 @@ the documented installation route; a published registry release is not assumed.
      two fresh Android screenshots without tapping or saving anything. It
      verifies chat only. On a blank profile, choose **Use automatic setup**
      to repeat the check and save the screen size and chat areas. The bot
-     finds donation controls as it runs. Farming still needs separate setup.
+     finds donation controls as it runs. It reads one-, two- and three-bar
+     requests and skips cards with unreadable counters. Farming still needs
+     separate setup.
    - **Manual calibration** is available under **Setup → Set up missing**.
      Capture the requested screen, select the button or draw its area, then
      save. Existing profiles retain their calibration. **Switch to manual**

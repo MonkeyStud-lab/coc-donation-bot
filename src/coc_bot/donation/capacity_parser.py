@@ -179,18 +179,25 @@ class RequestCapacityParser:
             logger.debug("tesseract not found — EasyOCR only")
 
     @staticmethod
-    def _fraction_on_bar(area, *, single_bar=False):
+    def _fraction_on_bar(area, *, troop_columns=None):
         """Require the same native glyphs at two foreground thresholds."""
         from coc_bot.progression.preparation import _capacity_area
         if not area.size or area.shape[0] < 16:
             return None
-        scale = 50 / area.shape[0]
-        area = cv2.resize(area, None, fx=scale, fy=scale)
+        # In the two-counter layout the pairs of digits on a filled blue
+        # troop bar can touch. Preserve their outlines before thresholding.
+        if troop_columns == 2:
+            scale = 60 / area.shape[0]
+            area = cv2.resize(area, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            thresholds = (130, 150, 160, 180, 190, 200)
+        else:
+            scale = 50 / area.shape[0]
+            area = cv2.resize(area, None, fx=scale, fy=scale)
+            # The thin 1 and 9 strokes on a single blue bar can vanish at
+            # the brighter thresholds when the image has been rescaled.
+            thresholds = (130, 155, 180, 110) if troop_columns == 1 else (130, 155, 180)
         hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
         values = []
-        # Small castles have one longer, blue bar. At non-native scales the
-        # thin 1 and 9 strokes can vanish at the brighter thresholds.
-        thresholds = (130, 155, 180, 110) if single_bar else (130, 155, 180)
         for threshold in thresholds:
             mask = cv2.inRange(hsv, (0, 0, threshold), (180, 75, 255))
             value = _capacity_area(cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR))
@@ -209,26 +216,40 @@ class RequestCapacityParser:
         icon = match(frame, 'chat_troop', bounds)
         if icon:
             x, y, iw, ih = icon
-            troop = self._fraction_on_bar(frame[y:y+ih, x+iw:button.x], single_bar=True)
+            troop = self._fraction_on_bar(frame[y:y+ih, x+iw:button.x], troop_columns=1)
             if troop and troop[1] in (10, 15, 20):
                 return self._from_donated_totals(troop, (0, 0), (0, 0))
             return None
-        # Larger castles use a sword, flasks and a cart side by side. Cutting
-        # that strip into three vertical rows mixes digits from different bars.
-        icons = [match(frame, 'chat_' + name, bounds) for name in ('sword', 'flasks', 'cart')]
-        if not all(icons) or max(y for _, y, _, _ in icons) - min(y for _, y, _, _ in icons) > h*.01:
+        sword, flasks, cart = (match(frame, 'chat_' + name, bounds)
+                               for name in ('sword', 'flasks', 'cart'))
+        if not sword or not flasks:
+            return None
+        # A missing cart alone cannot prove a two-counter request. The flasks
+        # sit 64% of the way to Donate here, versus 35% on three-counter cards.
+        span = button.x - sword[0]
+        if not cart and not (.58 * span < flasks[0] - sword[0] < .70 * span):
+            return None
+        icons = [sword, flasks, cart] if cart else [sword, flasks]
+        if max(i[1] for i in icons) - min(i[1] for i in icons) > h*.01:
             return None
         top, bottom = cy - round(h*.032), cy + round(h*.015)
         if top < 0 or bottom > h:
             return None
         values = []
-        for (x, _, width, _), right in zip(icons, (icons[1][0], icons[2][0], button.x)):
+        edges = [icon[0] for icon in icons[1:]] + [button.x]
+        for (x, _, width, _), right in zip(icons, edges):
             if right <= x + width:
                 return None
-            value = self._fraction_on_bar(frame[top:bottom, x+width:right])
+            value = self._fraction_on_bar(
+                frame[top:bottom, x+width:right], troop_columns=len(icons) if x == sword[0] else None
+            )
             if value is None:
                 return None
             values.append(value)
+        if not cart:
+            if values[0][1] in (25, 30) and values[1][1] == 1:
+                return self._from_donated_totals(*values, (0, 0))
+            return None
         if (values[0][1] in _COMMON_TROOP_TOTALS and 1 <= values[1][1] <= 5
                 and 1 <= values[2][1] <= 2):
             return self._from_donated_totals(*values)

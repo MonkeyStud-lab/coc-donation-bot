@@ -96,10 +96,19 @@ details summary{padding:12px;cursor:pointer;font-size:12px;color:var(--text-seco
 .setting>select{max-width:240px;justify-self:end}.settings-actions{min-height:48px}.settings-actions>button{min-height:40px}
 .maintenance-status{display:grid;margin-top:18px;border-top:1px solid var(--stroke-soft)}
 .maintenance-status details+details{border-top:1px solid var(--stroke-soft)}
-.maintenance-status summary{display:flex;align-items:center;gap:9px;padding:11px 0;cursor:pointer;font-size:12px;list-style:none}
-.maintenance-status summary::-webkit-details-marker{display:none}.maintenance-status summary>span:last-child{margin-left:auto;color:var(--text-secondary);font-size:11px}
-.maintenance-status p{margin:0 0 12px;color:var(--text-secondary);font-size:12px;overflow-wrap:anywhere}
-@media(max-width:620px){.setting>input:not([type=checkbox]),.setting>select{max-width:none;justify-self:stretch}.maintenance-status summary{flex-wrap:wrap}}
+.maintenance-status summary{display:grid;gap:6px;cursor:pointer;list-style:none}
+.maintenance-status summary::-webkit-details-marker{display:none}
+.upgrade-heading,.upgrade-timing,.upgrade-estimates>div{display:flex;align-items:center;gap:4px 8px}
+.upgrade-heading{font-weight:600}
+.upgrade-result{font-weight:500;margin-left:auto;text-align:right}
+.upgrade-heading svg{flex:none;color:var(--text-secondary)}
+.maintenance-status details[open] .upgrade-heading svg{transform:rotate(90deg)}
+.upgrade-timing,.upgrade-estimates>div{flex-wrap:wrap;justify-content:space-between;font-variant-numeric:tabular-nums}
+.upgrade-timing,.upgrade-estimates,.maintenance-status p{font-size:12px;color:var(--text-secondary);line-height:1.5}
+.upgrade-timing .countdown{color:var(--success)}
+.upgrade-estimates,.maintenance-status p{margin:0 0 12px;overflow-wrap:anywhere}
+.upgrade-estimates>div{margin-top:4px}
+@media(max-width:620px){.setting>input:not([type=checkbox]),.setting>select{max-width:none;justify-self:stretch}}
 @media(pointer:coarse){button,input:not([type=checkbox]),select{min-height:44px}.icon-button{min-width:44px;min-height:44px}.toggle{min-height:44px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 .notice>button{flex-shrink:0;overflow-wrap:normal}

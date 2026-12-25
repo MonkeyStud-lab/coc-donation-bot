@@ -308,17 +308,25 @@ class AccountFleet:
         checked_at = last.get('at')
         return checked_at is None or self.clock() >= checked_at + interval
 
-    def _research_check_due(self):
+    def _single_slot_check_due(self, kind):
         config = self.current.config
-        if not getattr(config, 'upgrade_research_enabled', False) or getattr(config, 'dry_run', False):
+        if not getattr(config, f'upgrade_{kind}_enabled', False) or getattr(config, 'dry_run', False):
             return False
-        if payment_held(read(config.data_dir/'upgrades/state.json', {}), 'research'):
+        if payment_held(read(config.data_dir/'upgrades/state.json', {}), kind):
             return False
         maintenance = read(config.data_dir / 'upgrades/maintenance.json', {})
         if self.clock() < maintenance.get('navigation_retry_at', 0):
             return False
-        last = maintenance.get('categories', {}).get('research', {}).get('at')
+        last = maintenance.get('categories', {}).get(kind, {}).get('at')
         return last is None or self.clock() >= last + 1800
+
+    def _scheduled_upgrade(self):
+        # Use the same decision before handing off and when running the next
+        # task. A paced visit may never reach the regular upgrades checklist.
+        for kind in ('research', 'pets'):
+            if self._single_slot_check_due(kind):
+                return kind
+        return 'buildings' if self._building_check_due() else None
 
     def _route_castle_request(self, state, account, now):
         """A sender's own chat card has no Donate button. Route a proven send once."""
@@ -424,7 +432,7 @@ class AccountFleet:
             if ('donating' in account['roles'] and
                     getattr(self.current,'_visit_chat_pending',False) is True):return False
             if state['attack_target_per_hour']:
-                if self._research_check_due() or self._building_check_due():
+                if self._scheduled_upgrade():
                     return False
                 if self.rotation.farming_due(state, account, now):
                     return False
@@ -712,8 +720,7 @@ class AccountFleet:
                                 # normal scroll/jump and one rescan before giving up.
                                 self.current._castle_chat_scans = 3
                         elif state['task_driven'] and state['attack_target_per_hour']:
-                            self.current._fleet_building_check_due = self._building_check_due
-                            self.current._fleet_research_check_due = self._research_check_due
+                            self.current._fleet_scheduled_upgrade = self._scheduled_upgrade
                         if (not (detour and account['id']==detour['donor'])
                                 and state['task_driven'] and state['attack_target_per_hour']
                                 and 'farming' in account['roles']):

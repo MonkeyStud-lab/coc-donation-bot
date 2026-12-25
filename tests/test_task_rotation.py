@@ -71,6 +71,65 @@ class TaskRotationTests(TestCase):
               {'navigation_retry_at': self.now + 900})
         self.assertTrue(fleet._checkpoint(account, self.now - 200))
 
+    def test_pets_get_an_independent_turn_on_donor_and_farming_profiles(self):
+        self.rotation.configure(enabled=True, primary_id=self.accounts[0]['id'],
+                                attack_target_per_hour=3)
+        for index in (0, 1):
+            with self.subTest(index=index):
+                account = self.accounts[index]
+                self.rotation.record_farming(account['id'], self.now, completed=True)
+                fleet = self.fleet(index)
+                cfg = fleet.current.config
+                cfg.upgrade_pets_enabled = cfg.upgrade_research_enabled = True
+                cfg.upgrade_buildings_enabled = True
+                path = cfg.data_dir / 'upgrades/maintenance.json'
+                saved = {'remaining': ['buildings'], 'categories': {
+                    'buildings': {'at': self.now}, 'research': {'at': self.now},
+                    'pets': {'at': self.now - 1800}}}
+                write(path, saved)
+                self.assertEqual(fleet._scheduled_upgrade(), 'pets')
+                self.assertFalse(fleet._checkpoint(account, self.now - 200))
+                write(path, saved | {'navigation_retry_at': self.now + 1})
+                self.assertIsNone(fleet._scheduled_upgrade())
+                write(path, saved)
+                cfg.dry_run = True
+                self.assertIsNone(fleet._scheduled_upgrade())
+                cfg.dry_run = False
+                cfg.upgrade_pets_enabled = False
+                self.assertIsNone(fleet._scheduled_upgrade())
+                cfg.upgrade_pets_enabled = True
+                saved['categories']['pets']['at'] += 1
+                write(path, saved)
+                self.assertTrue(fleet._checkpoint(account, self.now - 200))
+
+    def test_pet_turn_precedes_paced_farm_without_advancing_paused_checklist(self):
+        bot = DonationBot.__new__(DonationBot)
+        bot._stop_requested = bot._farm_requested = bot._visit_chat_pending = False
+        bot._state = 'scan_chat'
+        bot._fleet_task_driven = bot._visit_request_checked = True
+        bot._visit = Mock()
+        bot._fleet_work_order = lambda: ('farm',)
+        bot._fleet_farm_due = lambda: True
+        bot._fleet_scheduled_upgrade = Mock(return_value='pets')
+        bot.config = SimpleNamespace(data_dir=Path(self.store.root)/'empty', donation_enabled=True)
+        bot.should_stop = bot._settings_stop_ready = lambda: False
+        bot._check_watchdog = bot._maybe_anti_idle = Mock()
+        bot.tracker = Mock()
+        bot.capture = bot.nav_input = bot.navigator = Mock()
+        bot._maybe_run_upgrades = Mock(return_value=True)
+        bot._maybe_run_farm = Mock()
+        bot._fleet_donation_watch = lambda: True
+        bot._daytime_donor_tick = Mock()
+        bot._loop_tick()
+        bot._daytime_donor_tick.assert_called_once()
+        bot._fleet_scheduled_upgrade.assert_not_called()
+        bot._fleet_donation_watch = lambda: False
+        bot._loop_tick()
+        bot._maybe_run_upgrades.assert_called_once_with(only_kind='pets')
+        bot._visit.finish_step.assert_not_called()
+        bot._maybe_run_farm.assert_not_called()
+        self.assertTrue(bot._visit_chat_pending)
+
     def test_daytime_handoff_goes_to_donor_and_waits_for_pending_upgrade(self):
         self.rotation.configure(enabled=True, primary_id=self.accounts[0]['id'],
                                 daytime_donation_watch=True)

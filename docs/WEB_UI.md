@@ -75,12 +75,15 @@ need a different permitted network path. No external STUN/TURN service is config
 
 ## Pages and ownership
 
-Harbor is the only web interface, with black/cobalt/brass colors, a local abstract
-wallpaper, and semi-transparent navigation and main panels. Page switching has no animation. See [Harbor design and accessibility](UI_INTERFACES.md).
+Harbor uses a solid black background, cobalt actions and brass highlights.
+Page switching has no animation. See [Harbor design and accessibility](UI_INTERFACES.md).
 
 - **Overview:** Start/Stop, Farm now, practice mode, resource readings,
   and one activity feed. Live view is available from every page.
 - **Accounts:** saved villages, roles, verified clan groups, and automatic visits.
+  Builders, Laboratory and Pets show the last recorded result and the local
+  time of that check. Countdown estimates come from the game's running upgrade
+  timers. Reaching zero means another check is needed to confirm completion.
 - **Settings:** category navigation, search across visible settings, and help
   beside each field. Advanced controls and raw developer values retain their
   existing switches. Changing categories preserves unsaved edits.

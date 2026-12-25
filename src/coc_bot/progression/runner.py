@@ -322,13 +322,14 @@ class ProgressionRunner(UpgradeRunner):
             frame = self.open_menu(kind)
             if frame is None:return {'status':'stopped'}
             availability=self.reader.availability(frame,kind)
+            slots = self._slot_status(frame, availability)
             reserve=self.config.upgrade_builders_reserved if kind=='buildings' else 0
             if availability is not None and availability[0]<=reserve:
-                return {'status':'busy','availability':availability,
+                return {'status':'busy', **slots,
                         'message':'No available builders' if kind=='buildings' else 'Laboratory is already busy'}
             inventory = self.scan(frame,kind)
             if not inventory['complete']:
-                return {'status':'blocked','availability':availability,
+                return {'status':'blocked', **slots,
                         'message':'Complete building inventory could not be read; no progression spending'}
             ordinary = [r for r in inventory['rows'] if r['name'] and r['currency'] != 'gems'
                         and compact(r['name']) not in HEROES]
@@ -340,7 +341,7 @@ class ProgressionRunner(UpgradeRunner):
                 # or new construction still block priority selection. The
                 # inventory's unknown flag continues to block Town Hall.
                 if not unreadable or any(not r['name'] or r['new'] for r in unreadable):
-                    return {'status':'blocked','availability':availability,
+                    return {'status':'blocked', **slots,
                             'message':'Construction priorities are unreadable; no progression spending'}
             if kind == 'research':
                 from coc_bot.progression.army import research_priority
@@ -382,7 +383,8 @@ class ProgressionRunner(UpgradeRunner):
                 return {'status':'waiting','message':'Build new structures first; waiting for resources or builders' if new
                         else 'No eligible research; waiting for resources or a free Laboratory' if kind=='research'
                         else 'No eligible building; Town Hall remains gated by the full inventory',
-                        'availability':free,'town_hall_blockers':town_hall_blockers(inventory) if kind=='buildings' else []}
+                        **(slots if availability == free else {'availability':free}),
+                        'town_hall_blockers':town_hall_blockers(inventory) if kind=='buildings' else []}
             self.target = choices[0]
             token = hashlib.sha256(json.dumps([kind,compact(self.target['name']),self.target['cost'],
                                               self.target['currency']]).encode()).hexdigest()

@@ -456,6 +456,27 @@ class UpgradeRunnerTests(unittest.TestCase):
         self.assertEqual(self.runner.state()['pending'],pending)
         self.runner.input.tap.assert_not_called()
 
+    def test_unavailable_pet_tab_defers_only_after_verified_return_without_pending_payment(self):
+        from coc_bot.upgrades.runner import UpgradeReturnUnverified
+        self.runner.open_menu.side_effect = ValueError('Wrong Build tab')
+        self.assertEqual(self.runner.run('pets', execute=True)['status'], 'blocked')
+        self.runner.close.assert_called_once()
+        self.runner.close.side_effect = UpgradeReturnUnverified('No Home')
+        with self.assertRaises(UpgradeReturnUnverified):
+            self.runner.run('pets', execute=True)
+        self.runner.close.side_effect = None
+        receipt = self.save_pending('pets', 'Diggy', 1)
+        with self.assertRaisesRegex(ValueError, 'Wrong Build tab'):
+            self.runner.run('pets', execute=True)
+        self.assertEqual(self.runner.state()['pending'], receipt)
+        self.runner.input.tap.assert_not_called()
+
+    def test_unreadable_pet_slot_blocks_without_scrolling_or_selecting(self):
+        self.report.update(kind='pets', availability=None)
+        self.assertEqual(self.runner.run('pets', execute=True)['status'], 'blocked')
+        self.runner.input.tap.assert_not_called()
+        self.runner.input.swipe.assert_not_called()
+
     def test_pet_assignment_change_after_preview_blocks_spending(self):
         self.report.update(kind='pets')
         self.item.update(name='L.A.S.S.I',cost=60_000,assigned=False)
@@ -646,6 +667,35 @@ class UpgradeRunnerTests(unittest.TestCase):
 
 
 class UpgradeSchedulingTests(unittest.TestCase):
+    def test_automatic_pet_check_saves_only_the_correct_slots_timer_and_keeps_cursor(self):
+        from coc_bot.accounts.store import read, write
+        from coc_bot.progression.runner import ProgressionRunner
+        bot = self.make_bot()
+        bot.config.account_tag = '#PYLQG'
+        bot.config.upgrade_pets_enabled = bot.config.progression_enabled = True
+        bot._visit = MagicMock()
+        bot._visit.load.return_value = {'started_at':99}
+        path = bot.config.data_dir/'upgrades/maintenance.json'
+        lab = {'at':52, 'status':'busy', 'estimated_ends':[12345]}
+        write(path, {'account':bot.config.account_tag, 'categories':{'research':lab},
+                     'visit':99, 'remaining':['buildings']})
+        panel = np.zeros((1048,1853,3),np.uint8)
+        panel[:,1350:] = cv2.imread(str(Path(__file__).parent/'fixtures/upgrades/pet-running-panel.png'))
+        with patch.object(ProgressionRunner,'open_menu',return_value=panel) as opened, \
+             patch.object(ProgressionRunner,'close'), patch('time.time',return_value=501):
+            self.assertTrue(bot._maybe_run_upgrades(only_kind='pets'))
+            opened.assert_called_once_with('pets')
+        saved = read(path)
+        self.assertEqual(saved['remaining'], ['buildings'])
+        self.assertEqual(saved['categories']['research'], lab)
+        pets = saved['categories']['pets']
+        self.assertEqual((pets['at'],pets['status'],pets['availability']), (501,'busy',[0,1]))
+        self.assertEqual(pets['estimated_ends'], [501+71*3600])
+        bot.nav_input.tap.assert_not_called()
+        with patch.object(ProgressionRunner, 'run', return_value={'status':'nothing_eligible','availability':(1,1)}):
+            bot._maybe_run_upgrades(only_kind='pets')
+        self.assertEqual(read(path)['categories']['pets']['estimated_ends'], [])
+
     def test_uncertain_return_cannot_delay_other_queue_after_verified_handoff(self):
         from coc_bot.accounts.store import read
         from coc_bot.runtime.verification import UpgradeNeedsReview

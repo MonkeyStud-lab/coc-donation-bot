@@ -73,12 +73,13 @@ class RotationTests(unittest.TestCase):
         for account in (self.main, self.other):
             data = self.store.profile(account)/'data'
             fleet.current = SimpleNamespace(config=SimpleNamespace(data_dir=data, dry_run=False,
-                upgrade_research_enabled=True, upgrade_buildings_enabled=True))
+                upgrade_research_enabled=True, upgrade_pets_enabled=True, upgrade_buildings_enabled=True))
             for kind in ('research','buildings','construction','wall','obstacle','pets'):
                 with self.subTest(profile=account['nickname'], kind=kind):
                     write(data/'upgrades/state.json', {'held_payment':dict(kind=kind, name='Held')})
                     self.assertEqual(fleet._building_check_due(), kind in ('research','pets'))
-                    self.assertEqual(fleet._research_check_due(), kind != 'research')
+                    self.assertEqual(fleet._single_slot_check_due('research'), kind != 'research')
+                    self.assertEqual(fleet._single_slot_check_due('pets'), kind != 'pets')
                     self.assertFalse(self.rotation.upgrade_held(self.rotation.load(),account))
 
     def test_two_parked_payments_rotate_reviews_while_legacy_pending_stays_restricted(self):

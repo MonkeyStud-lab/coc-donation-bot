@@ -11,6 +11,7 @@ from loguru import logger
 from coc_bot.stop import interrupted_sleep
 from coc_bot.upgrades.holds import for_review, payment_held
 from coc_bot.upgrades.policy import reason
+from coc_bot.upgrades.timers import detail_estimates, menu_estimates
 from coc_bot.upgrades.vision import UpgradeReader, compact
 
 
@@ -174,6 +175,9 @@ class UpgradeRunner:
 
     def inspect(self, kind, frame):
         availability=self.reader.availability(frame,kind)
+        if kind == 'pets' and availability != (1, 1):
+            return {'kind':kind, 'availability':availability, 'recommendations':[],
+                    'section_complete':True, 'balances':{}}
         balances=self.reader.balances(frame)
         rows,end=(self.reader.pet_candidates(frame) if kind=='pets' else self.reader.candidates(frame))
         choices=[candidate.public()|{'skip':self.eligibility(kind,candidate,balances,availability)}
@@ -181,6 +185,12 @@ class UpgradeRunner:
         if kind=='pets': choices.sort(key=lambda c:c.get('assigned') is not False)
         return {'kind':kind,'availability':availability,'balances':balances,
                 'recommendations':choices,'section_complete':end}
+
+    def _slot_status(self, frame, availability):
+        result = {'availability': availability}
+        if self.home_research:
+            result['estimated_ends'] = menu_estimates(frame, availability)
+        return result
 
     def _active_names(self, frame, kind):
         if kind == 'pets' or (kind == 'research' and self.home_research):
@@ -330,7 +340,14 @@ class UpgradeRunner:
         try:
             # Reconcile on the pending operation's tab before considering any
             # new spending, even if that category's automation is now disabled.
-            frame=self.open_menu(recovery_kind)
+            try:
+                frame=self.open_menu(recovery_kind)
+            except ValueError as exc:
+                # An unavailable pet tab must not win every paced checkpoint.
+                # Never defer an outstanding receipt or a failed Home return.
+                if kind != 'pets' or state.get('pending') or isinstance(exc, UpgradeReturnUnverified):
+                    raise
+                return {'kind':kind, 'status':'blocked', 'message':str(exc)}
             if frame is None: return {'status':'stopped'}
             if not self._verify_pending(state,recovery_kind,frame):
                 if self._completed_research(state, frame):
@@ -345,6 +362,11 @@ class UpgradeRunner:
             if building_top is None:
                 building_top = frame
             report=self.inspect(kind,frame)
+            if kind == 'pets' and report.get('availability') == (0, 1):
+                return report | self._slot_status(frame, report['availability']) | {
+                    'status':'busy', 'message':'Pet House is already busy'}
+            if kind == 'pets' and report.get('availability') != (1, 1):
+                return report | {'status':'blocked', 'message':'Pet upgrade slot could not be verified'}
             # Bounded list exploration. Only a verified Suggested section qualifies.
             from coc_bot.upgrades.scroll import menu_list_unchanged
             seen=set();all_choices=[];at_end=False
@@ -372,7 +394,7 @@ class UpgradeRunner:
             if eligible is None:
                 label='pet' if kind=='pets' else 'Suggested'
                 report['message']=f'No eligible {label} upgrade; reserves, availability and exclusions were applied'
-                return report
+                return report | self._slot_status(building_top, report.get('availability'))
             identity=[kind,compact(eligible['name']),eligible['cost'],eligible['currency']]
             if kind=='pets': identity.append(eligible.get('assigned'))
             fingerprint=hashlib.sha256(json.dumps(identity).encode()).hexdigest()
@@ -469,8 +491,13 @@ class UpgradeRunner:
                     self.wait()
                 if rejected:
                     return report|{'status':'blocked','message':'Game declined the upgrade: insufficient resources'}
+                slots = {'availability': None}
+                if outcome == 'menu':
+                    slots = self._slot_status(frame, self.reader.availability(frame, kind))
+                elif outcome == 'running' and self.home_research and kind in ('research', 'pets'):
+                    slots['estimated_ends'] = detail_estimates(frame)
                 return report|{'status':'started','message':f'{candidate.name} purchase accepted ({outcome})',
-                               'availability':self.reader.availability(frame,kind) if outcome=='menu' else None}
+                               **slots}
             if (self.reader.running_detail(frame, candidate, target_level=target_level) or
                     kind=='pets' and self.reader.detail_close(frame) is not None):
                 # Starting research leaves a details dialog open. Only close its
@@ -515,7 +542,7 @@ class UpgradeRunner:
                 if (self._verify_pending(state,kind,frame) or
                         kind == 'buildings' and self._confirm_building_debit(state, frame, second)):
                     return report|{'status':'started','message':f'{candidate.name} upgrade is running',
-                                   'availability':self.reader.availability(frame,kind)}
+                                   **self._slot_status(frame, self.reader.availability(frame,kind))}
                 if self.wait(1.0): break
                 if kind == 'buildings' and attempt == 0:
                     frame = self._reopen_buildings(frame)

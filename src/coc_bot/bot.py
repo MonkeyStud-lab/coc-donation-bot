@@ -410,12 +410,9 @@ class DonationBot:
         if visit and self._state in ('open_donation','donate'):order=()
         paced_farm_due = getattr(self, '_fleet_farm_due', lambda: False)() is True
         scheduled_upgrade = None
-        for kind, callback in (('research', '_fleet_research_check_due'),
-                               ('buildings', '_fleet_building_check_due')):
-            if (getattr(self, callback, lambda: False)() is True
-                    and self._state in ('scan_chat', 'scroll_chat') and not self._farm_requested):
-                scheduled_upgrade = kind
-                break
+        next_upgrade = getattr(self, '_fleet_scheduled_upgrade', None)
+        if next_upgrade and self._state in ('scan_chat', 'scroll_chat') and not self._farm_requested:
+            scheduled_upgrade = next_upgrade()
         if scheduled_upgrade:
             order = ('upgrades',)
         elif paced_farm_due and self._state in ('scan_chat','scroll_chat'):
@@ -739,6 +736,7 @@ class DonationBot:
                 maintenance.setdefault('categories',{})[kind]={
                     'at':time.time(),'status':result.get('status'),'message':result.get('message'),
                     'availability':result.get('availability'),
+                    'estimated_ends':result.get('estimated_ends', []),
                     'retry_other_candidates':result.get('retry_other_candidates') is True}
                 if result.get('status')=='needs_review' and runner.state().get('pending'):
                     if not only_kind:maintenance['remaining'] = queue

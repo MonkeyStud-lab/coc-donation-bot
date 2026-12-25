@@ -7,7 +7,7 @@ export type InterfacePalette={
 };
 // One semantic palette for Harbor; no account-dependent appearance state.
 export const harborPalette:InterfacePalette={
-  appearance:'dark',bg:'#07090d',sidebar:'#0b0e14',surface:'#101319',surface_hover:'#1a1f29',
+  appearance:'dark',bg:'#000000',sidebar:'#0b0e14',surface:'#101319',surface_hover:'#1a1f29',
   text:'#f1f2f5',text_secondary:'#b9c2d1',border:'#737f94',accent:'#9cb9ff',accent_fg:'#07090d',
   danger:'#bf3448',error:'#ffabb4',warning:'#d1b17c',success:'#9ec9ac',field_bg:'#0a0d13',
   gold:'#c4a36c',elixir:'#91aaff',dark_elixir:'#adb5c7',cobalt:'#2448c7',brass:'#d4b27a',

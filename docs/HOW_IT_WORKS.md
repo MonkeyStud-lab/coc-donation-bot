@@ -179,9 +179,19 @@ storage policies are in [the attack guide](ATTACK_REBUILD.md).
 
 ## Suggested upgrades
 
-Automatic building/research/pet checks are off by default. They run between donation
-rounds after the farm-priority check, and a visible donation request has priority.
+Automatic building, research and pet checks are off by default. In paced account
+rotation, each enabled Laboratory and Pet House gets a separate turn at a safe
+checkpoint when its last check is at least 30 minutes old. This works even when
+attacks keep the usual visit checklist from advancing. Donation handoffs and
+daytime watch retain priority. A held payment blocks its own upgrade category.
 Manual preview/start jobs use the same ownership and cancellation rules.
+
+The Accounts page uses per-category timestamps from `upgrades/maintenance.json`.
+`upgrades/timers.py` matches the small time glyphs on the native 1853 × 1048
+Home menu or a verified running research or pet dialog. Estimates are for
+display only. A missing clock, incomplete set of builder rows or ambiguous
+reading leaves the countdown unavailable. Reaching an estimate never authorizes
+another purchase.
 
 `upgrades/vision.py` reads verified tabs, Suggested rows, availability, and
 confirmation controls. `digits.py` uses strict bundled numeric references.

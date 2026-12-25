@@ -16,6 +16,30 @@ try {
   assert.ok(render({dirty:true,restarting:true}).includes('Save &amp; restart'));
   assert.ok(render({dirty:true,saving:true}).includes('Applying…'));
   const {harborPalette,paletteProperties}=await server.ssrLoadModule('/src/interfacePalettes.ts');
+  assert.equal(harborPalette.bg,'#000000');
+  const {UpgradeStatus}=await server.ssrLoadModule('/src/UpgradeStatus.tsx');
+  const checked=Date.UTC(2026,11,25,12,30)/1000;
+  const now=checked+7200;
+  const categories={
+    buildings:{at:checked,status:'busy',availability:[0,2],estimated_ends:[now+90000,now+3720]},
+    research:{at:checked-60,status:'started',estimated_ends:[now+60],message:'Upgrade accepted'},
+    pets:{at:checked-45*86400,status:'nothing_eligible',availability:[0,1]},
+  };
+  const cards=(when,records=categories)=>renderToStaticMarkup(React.createElement(UpgradeStatus,
+    {maintenance:{categories:records},now:when}));
+  const latest=cards(now);
+  for(const text of ['2/2 busy','Next in 1h 2m','1d 1h left','Upgrade started','Est. 1m left','Pets','Busy',
+      'Timer unavailable','Upgrade accepted',...Object.values(categories).map(item=>new Date(item.at*1000).toISOString())]){
+    assert.ok(latest.includes(text),text);
+  }
+  assert.ok(!latest.includes('Check due'));
+  assert.ok(cards(now+60).includes('Estimate passed'));
+  assert.ok(cards(now+120).includes('Next in 1h 0m'));
+  assert.ok(!cards(now+120).includes('Completed'));
+  assert.ok(cards(now,{pets:{at:checked,status:'nothing_eligible',availability:[1,1]}}).includes('No eligible upgrade'));
+  assert.ok(!cards(now,{research:categories.research}).includes('Pets'));
+  assert.ok(cards(now,{research:{at:checked,status:'needs_review'}}).includes('Needs review'));
+  console.log('Account status, last check, countdown and expiry passed');
   function luminance(hex){
     const rgb=hex.match(/[0-9a-f]{2}/gi).map(x=>parseInt(x,16)/255)
       .map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);
@@ -39,7 +63,7 @@ try {
     for(const backdrop of ['#000000','#ffffff']){
       const glass=blend('#05080e',backdrop,.78);
       for(const ink of [palette.text,palette.text_secondary,palette.accent,palette.brass])
-        assert.ok(contrast(ink,glass)>=4.5,'Translucent panels must stay readable over any wallpaper luminance');
+        assert.ok(contrast(ink,glass)>=4.5,'Translucent panels must stay readable');
     }
   }
   console.log('Settings component checks passed');

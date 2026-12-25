@@ -250,8 +250,8 @@ Settings remain editable while the bot runs. **Save & restart** validates change
 waits for the current donation/attack to finish, then restarts with the new settings.
 **Stop** cancels a pending restart. While stopped, **Save** applies settings without
 starting automation. Release manual control before saving.
-The browser uses **Harbor**, a black, cobalt, and brass interface with a local
-abstract wallpaper and semi-transparent navigation and main panels. Page switching
+The browser uses **Harbor**, with a solid black background, cobalt actions,
+brass accents and semi-transparent navigation and main panels. Page switching
 is immediate, with no page animation. Reduced transparency and high-contrast
 preferences use opaque panels. See [Harbor](docs/UI_INTERFACES.md).
 

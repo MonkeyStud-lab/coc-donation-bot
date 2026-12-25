@@ -186,14 +186,28 @@ a bounded set of positions. A stable green checkmark and matching red cancel
 control are required before paying. Positions scale with the observed controls,
 including zoomed and tall-building previews.
 
-**Clear ordinary obstacles** is a separate opt-in. It runs when placement searches
-fail and recognizes ordinary trees, trunks, bushes, mushrooms, stones, rocks, and
-logs. **Remove seasonal obstacles** separately permits other named obstacles with
-the same verified Remove command and gold/elixir price on two screenshots.
-Both respect reserves and free builders, journal the payment, and check the
-matching resource deduction and no gem loss. Gem charges, shovels, storage actions,
-and unreadable names/prices remain excluded. The next construction check retries
-after clearing finishes.
+**Clear ordinary obstacles** enables clearing when construction needs space
+and a separate overnight check during normal visits. The check starts between
+10 PM and 6:55 AM Chicago time, leaving time to return for donation duty.
+Scheduled upgrades, active requests and due attacks take priority. A fleet
+visit checks at most one obstacle in one village. Home and unlocked Builder
+Bases have independent cooldowns and use the oldest eligible check first.
+Each village requires its own upgrade permission. No extra accounts are opened.
+
+The bot looks for known trees, trunks, bushes, mushrooms, rocks, roots and
+Gem Boxes. **Remove seasonal obstacles** also permits permanent removal of
+identified seasonal obstacles, including Kumquat Trees, Curious Stumps and
+anniversary cakes. Both options default to off. Artwork matches only suggest
+where to look. The selected name, Remove button, resource, price and balances
+must agree across native captures. Red prices, unknown names, gem charges,
+shovels and storage actions are skipped. The village's gold and elixir reserves
+apply even when clearing needs no free builder.
+
+Each overnight payment is journaled before one tap. Two matching debits with
+no gem loss confirm a start. Only two clear views of the same ground confirm
+removal. An uncertain payment stays protected for review. The latest checks
+are in each profile's `upgrades/obstacles.json` and `builder_base/obstacles.json`.
+The regular building and laboratory history remains separate.
 
 This version does not repack the whole base or move existing buildings. If bounded
 placement and ordinary clearing cannot establish a valid spot, construction pauses

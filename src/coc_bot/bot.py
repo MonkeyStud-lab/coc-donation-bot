@@ -154,7 +154,7 @@ class DonationBot:
 
     def _settings_stop_ready(self) -> bool:
         return (getattr(self, "_finish_action_requested", False)
-                and self._state not in ("open_donation", "donate", "farm", "builder_base", "layouts"))
+                and self._state not in ("open_donation", "donate", "farm", "builder_base", "layouts", "obstacles"))
 
     def request_farm_attack(self) -> None:
         """Queue one farm attack as soon as the loop is not mid-donation."""
@@ -410,6 +410,7 @@ class DonationBot:
         if visit and self._state in ('open_donation','donate'):order=()
         paced_farm_due = getattr(self, '_fleet_farm_due', lambda: False)() is True
         scheduled_upgrade = None
+        obstacle_village = None
         next_upgrade = getattr(self, '_fleet_scheduled_upgrade', None)
         if next_upgrade and self._state in ('scan_chat', 'scroll_chat') and not self._farm_requested:
             scheduled_upgrade = next_upgrade()
@@ -417,6 +418,10 @@ class DonationBot:
             order = ('upgrades',)
         elif paced_farm_due and self._state in ('scan_chat','scroll_chat'):
             order = ('farm',) + tuple(name for name in order if name != 'farm')
+        elif (visit and self._state in ('scan_chat', 'scroll_chat') and not self._farm_requested
+              and (order or getattr(self, '_fleet_task_driven', False))
+              and (obstacle_village := self._scheduled_obstacle())):
+            order = ('obstacles',)
         elif getattr(self, '_fleet_farm_due_soon', lambda: False)() is True:
             # Preserve the maintenance cursor and wait at a safe checkpoint.
             order = tuple(name for name in order if name == 'requests')
@@ -460,6 +465,15 @@ class DonationBot:
                 getattr(self, '_fleet_after_step', lambda: None)()
                 self.tracker.tick()
                 return
+        if order == ('obstacles',):
+            # This check has its own cooldown. Never advance or overwrite an
+            # unfinished farm, research or construction step in the visit.
+            self._maybe_run_obstacles(obstacle_village)
+            if not self.should_stop():
+                self._visit_chat_pending = True
+                getattr(self, '_fleet_after_step', lambda: None)()
+            self.tracker.tick()
+            return
         for name in order:
             if self.should_stop():return
             self._visit_repeat=False;self._visit_reason=None;self._visit_retry_at=None
@@ -599,6 +613,74 @@ class DonationBot:
                 self._set_state('scan_chat')
             self._state_entered=time.monotonic()
         return True
+
+    def _scheduled_obstacle(self):
+        if (getattr(self.config, 'progression_clear_obstacles', False) is not True
+                or getattr(self, '_obstacle_checked', False)):
+            return None
+        from coc_bot.progression.obstacles import due
+        return due(self.config, time.time())
+
+    def _maybe_run_obstacles(self, village):
+        from coc_bot.progression.obstacles import begin, finish
+        from coc_bot.runtime.task_timing import measure_task
+        from coc_bot.runtime.verification import log_result
+        if (self.should_stop() or self._farm_requested or self._state not in ('scan_chat','scroll_chat')
+                or getattr(self, '_fleet_donation_watch', lambda: False)() is True):
+            return
+        if callable(getattr(self, '_fleet_should_yield', None)):
+            self._obstacle_checked = True
+        if self._has_donate_request(self.capture.screenshot()):
+            return
+        turn = begin(self.config, village)
+        if not turn:
+            return
+        self._set_state('builder_base' if village == 'builder' else 'obstacles')
+        try:
+            with measure_task(self.config.account_tag, 'obstacles.' + village) as timing:
+                result = self._clear_obstacle(village, turn)
+                timing['outcome'] = result['status']
+                finish(self.config, turn, result)
+                if village == 'home':
+                    from coc_bot.accounts.store import read
+                    payment = read(self.config.data_dir/'upgrades/state.json', {}).get('pending')
+                    log_result(self.config, 'obstacles.home', result, pending=payment)
+                    if payment:
+                        raise UpgradeNeedsReview(payment, result.get('message', 'Obstacle payment uncertain'))
+                if not self.should_stop() and not self.navigator.ensure_clan_chat():
+                    raise ValueError('Could not confirm village after obstacle check')
+        finally:
+            self.set_mode(BotMode.DONATE)
+            self._state_entered = time.monotonic()
+        if not self.should_stop():
+            self.game_state.transition(GameState.CLAN_CHAT if self.config.donation_enabled else GameState.HOME,
+                                       reason='obstacle check finished')
+            self._set_state('scan_chat')
+
+    def _clear_obstacle(self, village, turn):
+        if village == 'builder':
+            from coc_bot.builder_base.runner import BuilderBaseRunner, pending
+            self.game_state.transition(GameState.BUILDER_BASE, reason='overnight obstacle check')
+            runner = BuilderBaseRunner(self.config, self.capture, self.nav_input, self.navigator,
+                                       self.client, self.should_stop)
+            try:
+                return runner.run_obstacles(turn)
+            except ValueError as exc:
+                if self.should_stop():
+                    raise
+                runner.recover()
+                if pending(self.config):
+                    raise
+                return {'status': 'deferred', 'message': str(exc)}
+        from coc_bot.progression.home import ensure_home
+        from coc_bot.progression.obstacles import Sweep
+        from coc_bot.upgrades.runner import UpgradeRunner
+        self.set_mode(BotMode.HOME)
+        if not ensure_home(self.navigator):
+            return {'status': 'deferred', 'message': 'Could not verify Home Village'}
+        self.game_state.transition(GameState.HOME, reason='overnight obstacle check')
+        runner = UpgradeRunner(self.config, self.capture, self.nav_input, self.navigator, self.should_stop)
+        return Sweep(runner, self.client).run(turn)
 
     def _maybe_run_builder_base(self) -> bool:
         hall=getattr(self.config,'account_town_hall',None)

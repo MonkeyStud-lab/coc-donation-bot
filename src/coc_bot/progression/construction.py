@@ -78,15 +78,22 @@ def _locate(frame, name, *, check_threshold=205, reference_name=None):
     return {'point':(x,y),'scale':scale,'width':round(c*scale*frame.shape[1]/1853)}
 
 
-def controls(frame, *, check_threshold=205, check_asset=None, cancel_asset=None):
-    no,yes = _locate(frame,'no',reference_name=cancel_asset),_locate(frame,'yes',check_threshold=check_threshold,reference_name=check_asset)
+def placement_cancel(frame, *, cancel_asset=None):
+    """One veto for a map gesture, independent of the checkmark's enabled state."""
+    no = _locate(frame,'no',reference_name=cancel_asset)
     if not no and cancel_asset is None:
         # This inspected Home preview joins the red X border to a red roof.
         # Require the full native button at .97, then the usual paired geometry.
         for reference in ('no_home','no_home_current'):
             no=_locate(frame,'no',reference_name=reference)
             if no:break
+    return no
+
+
+def controls(frame, *, check_threshold=205, check_asset=None, cancel_asset=None):
+    no = placement_cancel(frame, cancel_asset=cancel_asset)
     if not no:return None
+    yes = _locate(frame,'yes',check_threshold=check_threshold,reference_name=check_asset)
     a,b=no['point']
     if yes and (abs(b-yes['point'][1])>no['width']*.20 or
                 not no['width']*1.3<yes['point'][0]-a<no['width']*2.8 or

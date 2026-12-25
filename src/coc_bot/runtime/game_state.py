@@ -188,7 +188,7 @@ _VALID_TRANSITIONS[GameState.LAYOUTS] = frozenset({GameState.HOME,GameState.CLAN
                                                 GameState.RECOVERING,GameState.UNKNOWN})
 for _origin in (GameState.HOME, GameState.CLAN_CHAT, GameState.SCROLLING_CHAT):
     _VALID_TRANSITIONS[_origin] = _VALID_TRANSITIONS[_origin] | {GameState.BUILDER_BASE,GameState.LAYOUTS}
-_VALID_TRANSITIONS[GameState.BUILDER_BASE] = frozenset({GameState.CLAN_CHAT, GameState.RECOVERING,
+_VALID_TRANSITIONS[GameState.BUILDER_BASE] = frozenset({GameState.HOME, GameState.CLAN_CHAT, GameState.RECOVERING,
                                                      GameState.UNKNOWN})
 
 

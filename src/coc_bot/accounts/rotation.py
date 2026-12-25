@@ -436,6 +436,8 @@ class AccountFleet:
                     return False
                 if self.rotation.farming_due(state, account, now):
                     return False
+                if getattr(self.current, '_scheduled_obstacle', lambda: None)() in ('home', 'builder'):
+                    return False
                 target = self.rotation.next_farming_account(state, now, account['id'])
                 target = self.rotation.review_due(state, now, account['id']) or target
                 if target is not None:
@@ -715,6 +717,7 @@ class AccountFleet:
                         detour=self.rotation.load().get('donation_detour')
                         if detour and account['id']==detour['donor']:
                             self.current._fleet_work_order=lambda:()
+                            self.current._obstacle_checked=True
                             if detour.get('send_started_at') is not None:
                                 # A handoff can restore an old chat position. Allow one
                                 # normal scroll/jump and one rescan before giving up.

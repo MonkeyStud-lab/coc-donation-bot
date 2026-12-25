@@ -227,9 +227,11 @@ class BuilderBaseRunner:
             self.wait(1)
         raise ValueError('Village controls not verified after waiting for transitions/rewards')
 
-    def enter(self):
+    def enter(self, *, allow_setup=True):
         from coc_bot.builder_base.onboarding import BuilderOnboarding
         flow=BuilderOnboarding(self)
+        if not allow_setup and flow.state().get('phase') not in (None, 'complete'):
+            raise ValueError('Builder setup is still in progress')
         frame = self.frame()
         if self.reader.home(frame):
             if flow.state().get('phase') not in (None,'complete'):flow.drive()
@@ -257,7 +259,9 @@ class BuilderBaseRunner:
             raise ValueError('Home Village was not verified')
         self.wait()
         self.phase('travelling_to_builder_base')
-        if flow.prepare():flow.drive()
+        if not allow_setup:
+            self.boat(returning=False, allow_setup=False)
+        elif flow.prepare():flow.drive()
         else:self.boat(returning=False)
         self.phase('builder_home')
 
@@ -277,8 +281,9 @@ class BuilderBaseRunner:
         if not self.nav.ensure_clan_chat():
             raise ValueError('Could not confirm clan chat after Builder Base visit')
         self.record.pop('phase', None)
-        self.record['last_finished_at'] = time.time()
-        self.record['next_visit_at'] = time.time()+self.config.builder_base_interval_seconds
+        if not self.record.pop('obstacles_only', False):
+            self.record['last_finished_at'] = time.time()
+            self.record['next_visit_at'] = time.time()+self.config.builder_base_interval_seconds
         write_json(state_path(self.config), self.record)
         from coc_bot.runtime.screenshot_retention import prune_attack_diagnostics
         prune_attack_diagnostics(self.config.data_dir)
@@ -455,7 +460,7 @@ class BuilderBaseRunner:
                 self.wait(2)
         raise ValueError('Builder Base battle did not reach verified results/home within eight minutes')
 
-    def pause_upgrades(self, result):
+    def pause_upgrades(self, result, *, returned=False):
         """Retain the receipt; release only after an independently verified Home return.
 
         An unknown screen, held placement, battle or stopped operation still owns
@@ -463,24 +468,29 @@ class BuilderBaseRunner:
         """
         from coc_bot.runtime.verification import record_failure, fingerprint
         from coc_bot.builder_base.progression import BuilderProgressionRunner
-        from coc_bot.builder_base.verification import paused_result
+        from coc_bot.builder_base.verification import deferrable, paused_result
         path=self.config.data_dir/'builder_base/upgrades.json'
         if self.record.get('phase') in ('battle','matchmaking','leaving_results','collection_needs_review'):
             raise ValueError('Builder recovery checkpoint cannot be deferred as an upgrade failure')
         journal=read(path,{})
         payment=journal.get('pending')
-        if not isinstance(payment,dict) or payment.get('kind') not in ('construction','wall','buildings','research'):
+        if not deferrable(self.config, payment):
             raise ValueError('Unknown Builder receipt cannot be deferred safely')
         message=result.get('message') or 'Builder upgrade outcome could not be verified'
         failure=record_failure(self.config,'builder_base.upgrades',message,pending=payment,evidence=self.folder)
         self.evidence(self.frame(),'verification-failed')
-        receipt=BuilderProgressionRunner(self.config,self.capture,self.input,self.nav,self.stop)
-        receipt.close()
-        for _ in range(2):
-            frame=self.frame()
-            if (not self.reader.home(frame) or receipt.construction_controls(frame) is not None
-                or self.reader.battle(frame) or self.reader.result_button(frame)):
-                raise ValueError('Builder verification failed on an unsettled screen; safe return is not verified')
+        if not returned:
+            receipt=BuilderProgressionRunner(self.config,self.capture,self.input,self.nav,self.stop)
+            if payment['kind'] != 'obstacle':
+                receipt.close()
+            for _ in range(2):
+                frame=self.frame()
+                if (not self.reader.home(frame) or receipt.construction_controls(frame) is not None
+                    or self.reader.battle(frame) or self.reader.result_button(frame)
+                    or payment['kind'] == 'obstacle' and not self._settled_obstacle(frame, receipt)):
+                    raise ValueError('Builder verification failed on an unsettled screen; safe return is not verified')
+        elif payment['kind'] != 'obstacle':
+            raise ValueError('Builder upgrade needs its own verification before return')
         self.finish()
         for _ in range(2):
             frame=self.frame()
@@ -497,6 +507,11 @@ class BuilderBaseRunner:
         logger.warning('Builder upgrades paused [{}]; Home Village verified, continuing safe account work',failure)
         return paused_result(self.config)
 
+    def _settled_obstacle(self, frame, receipt):
+        from coc_bot.progression.obstacles import Sweep
+        return (Sweep(receipt, self.client, builder=True).village(frame)
+                and receipt._native_preview_cancel(frame) is None)
+
     def recover(self):
         from coc_bot.builder_base.verification import deferred
         if not self.record.get('phase') and deferred(self.config):return
@@ -509,6 +524,10 @@ class BuilderBaseRunner:
         if payment:
             if self.record.get('phase') in ('battle','matchmaking','leaving_results'):
                 raise ValueError('Builder payment and battle checkpoints disagree; no recovery input sent')
+            if payment.get('kind') == 'obstacle':
+                from coc_bot.builder_base.verification import deferrable
+                if not deferrable(self.config, payment):
+                    raise ValueError('Obstacle receipt owner or village is not verified')
             if not self.record.get('phase'):self.phase('checking_upgrades')
             frame=self.frame()
             if not self.reader.home(frame):
@@ -519,10 +538,16 @@ class BuilderBaseRunner:
                 verify_session(SimpleNamespace(config=self.config,capture=self.capture,input=self.input,
                                nav_input=self.input,navigator=self.nav),self.stop or (lambda:False))
                 if not self.nav.ensure_clan_chat():raise ValueError('Home village did not verify before receipt recovery')
+                if payment.get('kind') == 'obstacle':
+                    # An interruption after the return trip requires no second crossing.
+                    return self.pause_upgrades({'message':'Interrupted Builder obstacle removal'},returned=True)
                 if getattr(self.config,'donation_enabled',True):self.nav.close_clan_chat(self.frame())
                 self.wait();self.phase('travelling_to_builder_base')
                 self.boat(returning=False,allow_setup=False)
                 self.phase('checking_upgrades')
+            if payment.get('kind') == 'obstacle':
+                # No construction/menu retry can reconcile a removed map object.
+                return self.pause_upgrades({'message':'Interrupted Builder obstacle removal'})
             from coc_bot.builder_base.progression import BuilderProgressionRunner
             receipt=BuilderProgressionRunner(self.config,self.capture,self.input,self.nav,self.stop)
             kind=payment.get('kind')
@@ -586,6 +611,24 @@ class BuilderBaseRunner:
                 self.tap((round(frame.shape[1]*.853),round(frame.shape[0]*.182)))
                 self.wait()
         self.finish()
+
+    def run_obstacles(self, turn):
+        """One boat round trip, independent of the attack/upgrade visit timer."""
+        from coc_bot.builder_base.progression import BuilderProgressionRunner
+        from coc_bot.progression.obstacles import Sweep, eligible, owns_turn
+        if (self.record.get('phase') or not owns_turn(self.config, 'builder', turn)
+                or 'builder' not in eligible(self.config, time.time())):
+            return {'status': 'deferred', 'message': 'Builder Base visit no longer available'}
+        self.record['obstacles_only'] = turn
+        self.enter(allow_setup=False)
+        self.phase('checking_obstacles')
+        runner = BuilderProgressionRunner(self.config, self.capture, self.input, self.nav, self.stop)
+        result = Sweep(runner, self.client, builder=True).run(turn)
+        if runner.state().get('pending'):
+            self.pause_upgrades(result)
+        else:
+            self.finish()
+        return result
 
     def run(self, *, refill=False):
         if self.config.dry_run:

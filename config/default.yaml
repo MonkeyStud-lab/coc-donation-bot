@@ -64,8 +64,8 @@ builder_base:
 progression:
   enabled: false
   rearrange: true
-  clear_obstacles: false
-  clear_seasonal_obstacles: false
+  clear_obstacles: false  # Also check Home and unlocked Builder Bases on overnight visits.
+  clear_seasonal_obstacles: false  # Permanent removal requires both settings.
 
 upgrades:
   buildings_enabled: false

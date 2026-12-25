@@ -71,6 +71,16 @@ class TaskRotationTests(TestCase):
               {'navigation_retry_at': self.now + 900})
         self.assertTrue(fleet._checkpoint(account, self.now - 200))
 
+    def test_paced_handoff_allows_a_due_obstacle_check_even_with_an_expired_visit(self):
+        self.rotation.configure(enabled=True, primary_id=self.accounts[0]['id'], attack_target_per_hour=3)
+        for index, village in ((0, 'home'), (1, 'builder')):
+            fleet = self.fleet(index)
+            account = self.accounts[index]
+            self.rotation.record_farming(account['id'], self.now, completed=True)
+            fleet.current._scheduled_obstacle = Mock(side_effect=[village, None])
+            self.assertFalse(fleet._checkpoint(account, self.now - 200))
+            self.assertTrue(fleet._checkpoint(account, self.now - 200))
+
     def test_pets_get_an_independent_turn_on_donor_and_farming_profiles(self):
         self.rotation.configure(enabled=True, primary_id=self.accounts[0]['id'],
                                 attack_target_per_hour=3)

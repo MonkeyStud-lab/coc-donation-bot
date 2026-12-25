@@ -90,6 +90,16 @@ is respected. Master Builder, O.T.T.O. and the optional B.O.T.O. are Builder Bas
 workers; the B.O.B. unlock supplies the extra Home Village builder. The bot does
 not purchase builders or attempt to transfer the Master Builder.
 
+## Overnight clearing
+
+With **Clear ordinary obstacles** and Builder Base upgrades enabled, accounts
+at Town Hall 6 or above can check an unlocked Builder Base during a normal
+overnight visit. This trip never starts boat setup, attacks or building upgrades.
+It uses Builder Gold and Builder Elixir reserves and leaves the regular visit
+timer unchanged. A payment with no verified debit remains in the Builder ledger.
+After a verified return Home the bot can continue other work without retrying it.
+See [Home progression](HOME_PROGRESSION.md) for seasonal consent and receipts.
+
 ## Attacks
 
 The supported armies are **six Night Witches and Battle Machine**, or the

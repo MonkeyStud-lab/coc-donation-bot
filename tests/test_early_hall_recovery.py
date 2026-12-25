@@ -76,7 +76,9 @@ class EarlyHallRecoveryTests(TestCase):
         frame=cv2.imread(str(ROOT/'battle_completion/one-star-victory.png'))
         nav=self.navigator();target=nav.battle_completion.detect(frame)
         nav.capture.screenshot.side_effect=[frame,frame.copy(),np.zeros_like(frame)]
-        nav._village_home_anchors_visible.side_effect=[False,True]
+        # A bright patch behind the result can look like the village Attack chip.
+        nav._village_home_anchors_visible.return_value=True
+        nav.capture.native_pair.return_value=True
         nav._confirm_leave_via_clan_chat=Mock(return_value='confirmed')
         self.assertTrue(self.invoke(nav));nav.input.tap.assert_called_once_with(*target,jitter=0)
         nav._tap_return_home_coords.assert_not_called()
@@ -84,4 +86,15 @@ class EarlyHallRecoveryTests(TestCase):
     def test_changed_second_results_frame_blocks_all_taps(self):
         frame=cv2.imread(str(ROOT/'battle_completion/one-star-victory.png'))
         nav=self.navigator();nav.capture.screenshot.side_effect=[frame,np.zeros_like(frame)]
+        nav.capture.native_pair.return_value=True
         self.assertFalse(self.invoke(nav));nav.input.tap.assert_not_called()
+
+    def test_repeated_results_capture_cannot_authorize_return_or_chat(self):
+        frame=cv2.imread(str(ROOT/'battle_completion/one-star-victory.png'))
+        nav=self.navigator()
+        nav.capture.screenshot.side_effect=[frame,frame]
+        nav._village_home_anchors_visible.return_value=True
+        nav._confirm_leave_via_clan_chat=Mock(return_value='confirmed')
+        self.assertFalse(self.invoke(nav))
+        nav.input.tap.assert_not_called()
+        nav._confirm_leave_via_clan_chat.assert_not_called()

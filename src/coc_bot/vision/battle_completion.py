@@ -11,8 +11,10 @@ import numpy as np
 
 
 def _gold_letters(image):
+    # The village remains visible through the results. Its dimmed gold roofs
+    # can share the title's hue, but are darker than the lettering.
     mask = cv2.inRange(cv2.cvtColor(image, cv2.COLOR_BGR2HSV),
-                       (5, 80, 110), (40, 255, 255))
+                       (5, 80, 140), (40, 255, 255))
     # Subpixel text edges vary after resolution normalization. A small blur
     # tolerates that sampling difference without changing the text threshold.
     return cv2.GaussianBlur(mask, (3, 3), 0)

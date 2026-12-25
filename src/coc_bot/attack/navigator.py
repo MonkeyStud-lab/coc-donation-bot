@@ -14,7 +14,7 @@ from coc_bot.auxiliary_recovery import AuxiliaryRecovery
 from coc_bot.donation.navigator import Navigator
 from coc_bot.stop import interrupted_sleep
 from coc_bot.vision.matcher import TemplateMatcher
-from coc_bot.vision.popups import foreground
+from coc_bot.vision.popups import foreground, fresh_pair
 from coc_bot.vision.screens import BotMode, ScreenClassifier, ScreenType
 from coc_bot.vision.battle_completion import BattleCompletionDetector
 
@@ -868,7 +868,24 @@ class AttackNavigator:
                     return False
                 continue
 
-            # Home village only — Attack! / open-chat / clan chat. No results checks.
+            # The dimmed opponent village can still trigger the Attack chip.
+            # Only both results labels may override it, never a generic screen type.
+            target = self.battle_completion.detect(frame)
+            if target is not None:
+                fresh = self.capture.screenshot()
+                if (self._stopping() or not fresh_pair(self.capture, frame, fresh)
+                        or foreground(fresh, self.classifier).blocked):
+                    return False
+                second = self.battle_completion.detect(fresh)
+                if (self._stopping() or second is None
+                        or max(abs(a-b) for a, b in zip(target, second)) > max(frame.shape[:2]) * .01):
+                    return False
+                logger.info('Return Home verified on two results frames at {}', second)
+                self.input.tap(*second, jitter=0)
+                if self._sleep(1.4):
+                    return False
+                continue
+
             if self._village_home_anchors_visible(frame) or screen in (
                 ScreenType.HOME,
                 ScreenType.CLAN_CHAT,
@@ -911,21 +928,8 @@ class AttackNavigator:
 
             # A generic results label can also describe a shop's green footer.
             # Never turn that label into a tap on unverified stored coordinates.
-            target=self.battle_completion.detect(frame)
-            if target is None:
-                logger.warning('Return Home control is unverified (screen={}); no recovery tap sent',screen.value)
-                return False
-            fresh=self.capture.screenshot()
-            if self._stopping() or foreground(fresh, self.classifier).blocked:
-                return False
-            second=self.battle_completion.detect(fresh)
-            if (self._stopping() or second is None or fresh.shape!=frame.shape
-                or max(abs(a-b) for a,b in zip(target,second))>max(frame.shape[:2])*.01):
-                return False
-            logger.info('Return Home verified on two results frames at {}',second)
-            self.input.tap(*second,jitter=0)
-            if self._sleep(1.4):
-                return False
+            logger.warning('Return Home control is unverified (screen={}); no recovery tap sent',screen.value)
+            return False
         outcome = self._confirm_leave_via_clan_chat()
         return outcome == "confirmed"
 

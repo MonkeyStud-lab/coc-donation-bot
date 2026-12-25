@@ -20,6 +20,24 @@ def result_frame():
 
 
 class BattleCompletionTests(TestCase):
+    def test_dim_gold_scenery_behind_troops_expended_is_not_lettering(self):
+        frame = result_frame()
+        title = frame[348:361, 428:542]
+        y, x = np.indices(title.shape[:2])
+        # Warm roofs and roads cross the title on King War's victory screen.
+        roof = ((x + 2*y) % 17 < 7) & (title.max(axis=2) < 110)
+        title[roof] = (38, 93, 128)
+        detector = BattleCompletionDetector()
+        for size in ((960, 540), (1280, 720), (1853, 1048), (1920, 1080)):
+            with self.subTest(size=size):
+                image = cv2.resize(frame, size)
+                expected = detector.detect(cv2.resize(result_frame(), size))
+                self.assertIsNotNone(expected)
+                self.assertEqual(detector.detect(image), expected)
+        title[~roof] = 0
+        self.assertIsNone(detector.detect(frame))
+        self.assertEqual(detector.last_reason, "missing_troops_label")
+
     def test_native_defeat_label_matches_without_relaxing_return_home(self):
         frame = result_frame()
         label = cv2.imread(str(ASSETS/'results_troops_expended_defeat.png'))

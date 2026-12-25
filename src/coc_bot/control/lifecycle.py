@@ -209,7 +209,7 @@ class BotController:
                 if updates is None:
                     bot.run()
                     break
-                # A verified update invalidates the old runner's page and
+                # A game update or reconnect invalidates the old runner's page and
                 # identity proofs. Re-enter normal startup under the same
                 # controller generation, retaining Stop and the saved switch.
                 if not updates.run(bot) or self._cancel.is_set() or self._finish_action:

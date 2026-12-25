@@ -204,6 +204,137 @@ class RequiredUpdateTests(unittest.TestCase):
         self.install = self.stack.enter_context(patch('coc_bot.control.game_updates.update_game'))
         self.stack.enter_context(patch('coc_bot.accounts.startup.idle_for_restart', return_value=True))
 
+    def offline(self):
+        return cv2.imread(str(Path(__file__).parent/'fixtures/accounts/connection-compact.png'))
+
+    def outage(self, *images):
+        self.mock_device(*images)
+        self.tap = self.stack.enter_context(patch('coc_bot.adb.input.InputController.tap'))
+        self.clock = self.stack.enter_context(patch('coc_bot.control.connection_recovery.time'))
+        self.clock.monotonic.return_value = 0
+        def wait(seconds, stopped):
+            self.assertTrue(self.updates.connection.waiting)
+            self.clock.monotonic.return_value += seconds
+            return stopped()
+        self.sleep = self.stack.enter_context(patch(
+            'coc_bot.control.connection_recovery.interrupted_sleep', side_effect=wait))
+
+    def test_extended_outage_resumes_saved_switch_with_a_new_runner(self):
+        from coc_bot.accounts.rotation import AccountFleet
+        fleet = AccountFleet(self.store, RunOptions())
+        fleet.rotation = MagicMock()
+        fleet.rotation.load.return_value = dict(enabled=True, primary_id=self.previous)
+        session = MagicMock(config=self.config)
+        session.capture = camera(self.offline(), self.offline())
+        clear = np.zeros_like(self.offline())
+        self.outage(*(self.offline() for _ in range(20)), clear)
+        times = []
+        def retry(x, y, jitter):
+            self.assertTrue(fleet.cancel.is_set())
+            fleet.rotation.pause.assert_called_once()
+            self.assertEqual(self.store.load(), self.registry)
+            self.assertEqual((x, y, jitter), (591, 548, 0))
+            times.append(self.clock.monotonic())
+        self.tap.side_effect = retry
+        resumed = MagicMock()
+        with patch('coc_bot.control.diagnostics.DebugSession', return_value=session):
+            self.assertTrue(self.controller.start(factory=MagicMock(side_effect=[fleet, resumed]),
+                                                  updates=self.updates))
+            self.assertTrue(self.controller.wait(12))
+        self.assertIsNone(self.controller.snapshot().error)
+        self.assertEqual(times, [0, 20, 60, 120, 180, 240, 300])
+        self.assertEqual(self.lease.call_count, 2)
+        self.assertFalse(self.updates.connection.waiting)
+        self.assertFalse(self.updates.notice)
+        self.install.assert_not_called()
+        session.nav_input.tap.assert_not_called()
+        session.app.force_stop.assert_not_called()
+        resumed.run.assert_called_once()
+        self.assertEqual(self.controller.snapshot().generation, 1)
+        self.assertEqual(self.store.load(), self.registry)
+
+    def test_stop_during_outage_cancels_backoff_without_restarting(self):
+        self.outage(self.offline(), self.offline(), self.offline())
+        def stop(seconds, stopped):
+            if seconds > 2:
+                self.controller.stop()
+            return stopped()
+        self.sleep.side_effect = stop
+        _, resumed = self.drive(self.offline(), self.offline())
+        self.tap.assert_called_once_with(591, 548, jitter=0)
+        resumed.run.assert_not_called()
+        self.assertFalse(self.updates.connection.waiting)
+        self.assertIsNone(self.controller.snapshot().error)
+
+    def test_no_android_route_waits_without_repeated_inputs(self):
+        self.outage(self.offline(), self.offline(), np.zeros_like(self.offline()))
+        absent = SimpleNamespace(stdout='  Active default network: none\n')
+        connected = SimpleNamespace(stdout='Active default network: 100')
+        app = self.client.run_shell.return_value
+        self.client.run_shell.side_effect = [absent, absent, connected, app]
+        self.tap.side_effect = lambda *a, **kw: self.assertEqual(self.clock.monotonic(), 40)
+        _, resumed = self.drive(self.offline(), self.offline())
+        self.assertIsNone(self.controller.snapshot().error)
+        self.tap.assert_called_once_with(591, 548, jitter=0)
+        resumed.run.assert_called_once()
+
+    def test_connection_cooldown_survives_a_brief_loading_transition(self):
+        clear = np.zeros_like(self.offline())
+        self.outage(self.offline(), self.offline(), clear, self.offline(), self.offline(), clear.copy())
+        times = []
+        self.tap.side_effect = lambda *a, **kw: times.append(self.clock.monotonic())
+        runners = [MagicMock() for _ in range(3)]
+        for bot in runners[:2]:
+            bot.run.side_effect = camera(self.offline(), self.offline()).screenshot
+        self.assertTrue(self.controller.start(factory=MagicMock(side_effect=runners), updates=self.updates))
+        self.assertTrue(self.controller.wait(8))
+        self.assertIsNone(self.controller.snapshot().error)
+        self.assertEqual(times, [0, 20])
+        runners[2].run.assert_called_once()
+
+    def test_changed_connection_prompt_cannot_tap_an_update(self):
+        self.outage(self.offline(), gate())
+        _, resumed = self.drive(self.offline(), self.offline())
+        self.tap.assert_not_called()
+        self.install.assert_not_called()
+        resumed.run.assert_called_once()
+
+    def test_connection_recovery_does_not_interrupt_unsettled_actions(self):
+        self.outage()
+        with patch('coc_bot.accounts.startup.idle_for_restart', side_effect=[True, False]):
+            first, resumed = self.drive(self.offline(), self.offline())
+        first.request_stop.assert_not_called()
+        self.lease.assert_not_called()
+        self.tap.assert_not_called()
+        resumed.run.assert_not_called()
+
+    def test_stale_frame_during_reconnect_has_no_authority(self):
+        image = self.offline()
+        self.outage(image, image)
+        _, resumed = self.drive(self.offline(), self.offline())
+        self.assertIn('independent screenshots', self.controller.snapshot().error)
+        self.tap.assert_not_called()
+        resumed.run.assert_not_called()
+
+    def test_wrong_foreground_app_cannot_receive_retry(self):
+        self.outage(self.offline(), self.offline())
+        self.client.run_shell.return_value.stdout = 'topResumedActivity=other/game'
+        _, resumed = self.drive(self.offline(), self.offline())
+        self.assertIn('foreground game', self.controller.snapshot().error)
+        self.tap.assert_not_called()
+        resumed.run.assert_not_called()
+
+    def test_changed_switch_during_outage_blocks_the_next_retry(self):
+        self.outage(self.offline(), self.offline(), self.offline())
+        def change(*_):
+            write(self.store.path, dict(self.registry, active=self.target, pending=None))
+            return False
+        self.sleep.side_effect = change
+        _, resumed = self.drive(self.offline(), self.offline())
+        self.assertIn('selection changed', self.controller.snapshot().error)
+        self.tap.assert_called_once()
+        resumed.run.assert_not_called()
+
     def test_fresh_lease_confirmations_backup_and_saved_intent(self):
         self.mock_device(gate(), gate(), gate(), gate())
         def install(client, data_dir, report, cancel, *, before_install):

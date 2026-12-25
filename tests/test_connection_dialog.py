@@ -10,6 +10,40 @@ ROOT=Path(__file__).parent/'fixtures/accounts'
 
 
 class ConnectionDialogTests(TestCase):
+    def compact_error(self):
+        # December outage. The action and sheet match "Connection lost";
+        # only the two generic text lines from the new dialog are needed.
+        from coc_bot.vision.connection_dialog import _anchor
+        frame=cv2.imread(str(ROOT/'connection-compact.png'))
+        frame[416:490,550:1250]=(29,28,25)
+        for y,name in ((420,'title'),(459,'message')):
+            label=_anchor('compact_error_'+name)
+            h,w=label.shape
+            frame[y:y+h,551:551+w]=label[:,:,None]
+        return frame
+
+    def test_compact_connection_error_over_loading(self):
+        from coc_bot.vision.popups import foreground
+        for w,h in ((1853,1048),(1280,720),(1600,905),(1920,1080)):
+            frame=cv2.resize(self.compact_error(),(w,h))
+            view=foreground(frame)
+            self.assertEqual(view.kind,'connection')
+            self.assertEqual(view.point,(round(591*w/1853),round(548*h/1048)))
+
+    def test_compact_error_needs_both_lines_and_one_unobstructed_action(self):
+        image=self.compact_error()
+        old=cv2.imread(str(ROOT/'connection-compact.png'))
+        for y,b in ((420,450),(459,486)):
+            changed=image.copy()
+            changed[y:b]=old[y:b]
+            self.assertIsNone(connection_retry_button(changed))
+        for y,b,x,r in ((420,450,551,736),(459,486,551,1196),(534,562,551,631)):
+            removed=image.copy()
+            removed[y:b,x:r]=0
+            self.assertIsNone(connection_retry_button(removed))
+        image[534:562,1080:1160]=image[534:562,551:631]
+        self.assertIsNone(connection_retry_button(image))
+
     def test_compact_connection_lost_dialog(self):
         frame=cv2.imread(str(ROOT/'connection-compact.png'))
         self.assertEqual(connection_retry_button(frame),(591,548))

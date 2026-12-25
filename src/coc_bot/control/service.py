@@ -311,6 +311,8 @@ class ControlService:
                     activity=bot.activity
                 if self.platform and self.platform.snapshot()['stage'] == 'updating_game':
                     activity = 'Updating Clash'
+                elif self.required_updates and self.required_updates.connection.waiting:
+                    activity = 'Waiting for Clash connection'
             from coc_bot.config import load_config
             from coc_bot.control.resource_status import resource_status
             config=(getattr(bot,'config',None) if bot is not None and state['active'] else None) or load_config()

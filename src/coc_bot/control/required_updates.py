@@ -1,4 +1,4 @@
-"""Handle a verified mandatory Clash update in the managed bot worker only."""
+"""Handle managed Clash interruptions that invalidate the current runner."""
 import math
 import os
 import threading
@@ -9,6 +9,7 @@ from loguru import logger
 from coc_bot.accounts.store import backup, read, write
 from coc_bot.adb.capture_coordinator import native_observer
 from coc_bot.adb.client import AdbStopped
+from coc_bot.control.connection_recovery import ConnectionRecovery
 
 RETRY_SECONDS = 3600
 
@@ -19,6 +20,7 @@ class RequiredUpdates:
     def __init__(self, service):
         self.service = service
         self.store = service.accounts.store
+        self.connection = ConnectionRecovery()
         self.path = self.store.root / 'data/runtime/required-update.json'
         try:
             self.notice = read(self.path, {})
@@ -51,25 +53,49 @@ class RequiredUpdates:
     def check(self):
         state = self.service.controller.snapshot()
         if state.stop_requested or state.closing:
-            raise AdbStopped('Clash update canceled by Stop')
+            raise AdbStopped('Clash recovery canceled by Stop')
         if (not state.active or self.service.operation != 'bot' or self.service.manual_owner
                 or self.service.settings_update or self.service.controller.options.dry_run
                 or any(p.controller.snapshot().active or p.manual_owner or p.settings_update
                        for p in self.service.peers)):
-            raise RuntimeError('Automatic update requires exclusive bot control')
+            raise RuntimeError('Clash recovery requires exclusive bot control')
 
     def run(self, bot):
-        """Only a successful installation may create a fresh runner."""
+        """Retire this runner before reconnecting or installing an update."""
+        from coc_bot.vision.connection_dialog import connection_retry_button
         from coc_bot.vision.notices import required_update_visible
-        from coc_bot.vision.popups import fresh_pair
+        from coc_bot.vision.popups import foreground, fresh_pair
 
         device = None
+        disconnected = None
         owner = threading.get_ident()
 
         def observe(capture, frame):
-            nonlocal device
-            if threading.get_ident() != owner or not required_update_visible(frame):
+            nonlocal device, disconnected
+            if threading.get_ident() != owner or device is not None:
                 return frame
+            if not required_update_visible(frame):
+                if connection_retry_button(frame) is None:
+                    return frame
+                view = foreground(frame)
+                if view.kind != 'connection':
+                    return frame
+                self.check()
+                registry = self.store.load()
+                # Active battles, placements and unconfirmed payments keep
+                # their own recovery. Never retire their runner for a retry.
+                if not self.accounts_idle(registry):
+                    return frame
+                fresh = capture.screenshot()
+                if foreground(fresh) != view:
+                    return fresh
+                if not fresh_pair(capture, frame, fresh):
+                    raise RuntimeError('Cannot verify the connection prompt on independent screenshots')
+                self.verify_accounts(registry)
+                disconnected = registry
+                device = capture.client.device
+                bot.request_stop()
+                raise AdbStopped('Clash lost its connection')
             self.check()
             fresh = capture.screenshot()
             if not required_update_visible(fresh):
@@ -95,6 +121,8 @@ class RequiredUpdates:
             native_observer.reset(token)
         if device is None:
             return False
+        if disconnected is not None:
+            return self.connection.run(self, device, disconnected)
 
         # The old runner has exited its lease and saved any interrupted work.
         # There is no background thread that can restart after a user's Stop.
@@ -128,18 +156,23 @@ class RequiredUpdates:
                 platform.update('error', message, error=message)
             raise
 
-    def verify_accounts(self, registry):
+    def accounts_idle(self, registry):
         from coc_bot.accounts.startup import idle_for_restart
         from coc_bot.config import load_config
         self.check()
         if self.store.load() != registry:
             raise RuntimeError('The account selection changed')
-        with self.store.scope():
-            self.store.require_ready(allow_switch_recovery=True)
         for account in registry['accounts'] or [None]:
             with self.store.scope(account['id'] if account else None):
                 if not idle_for_restart(load_config()):
-                    raise RuntimeError('An unfinished action needs review before updating Clash')
+                    return False
+        with self.store.scope():
+            self.store.require_ready(allow_switch_recovery=True)
+        return True
+
+    def verify_accounts(self, registry):
+        if not self.accounts_idle(registry):
+            raise RuntimeError('An unfinished action needs review before Clash recovery')
 
     def install(self, device):
         from coc_bot.adb.app import AppController

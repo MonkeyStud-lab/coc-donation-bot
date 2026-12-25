@@ -491,6 +491,12 @@ and [UI compatibility](docs/UI_COMPATIBILITY.md).
 - **CasaOS startup fails:** read runtime status and use Retry after resolving its
   cause. Stale Waydroid container state may need a host administrator to restart
   `waydroid-container.service`; do not reset Android or uninstall Clash.
+- **Waiting for Clash connection** means the CasaOS bot recognized a connection
+  error. It waits while Android has no default network. With a route available,
+  it checks the message and **Try again** button on two fresh screens before
+  tapping. Retries slow to once a minute. Stop still cancels the wait. After
+  reconnecting, the bot verifies the village and resumes any saved account
+  switch. Unfinished battles and purchases keep their own recovery checks.
 - **Start is blocked:** check missing calibration, manual control, another bot
   process, or pending recovery. Only one operation can control Android at a time.
 - **Donations are skipped:** check selected-elixir verification, Donate text,

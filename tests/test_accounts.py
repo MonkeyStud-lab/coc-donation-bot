@@ -497,6 +497,37 @@ class AccountsTests(TestCase):
     def register(self, tag='#PYLQG', name='Main', roles=None):
         return self.store.register({'tag':tag,'name':name,'selector':name},name,roles or [])
 
+    def test_busy_account_history_uses_only_its_own_prior_confirmed_start(self):
+        from coc_bot.accounts.store import write
+        main = self.register(roles=list(ROLES))
+        other = self.register('#YQGRJPC2L', 'Test')
+        accounts = Accounts(Mock(), self.root)
+        folder = self.store.profile(main)/'data/upgrades'
+        busy = {'at':300, 'status':'busy', 'estimated_ends':[900, 1200]}
+        data = {'account':main['tag'], 'categories':{'buildings':busy, 'research':busy}}
+        write(folder/'maintenance.json', data)
+        write(self.store.profile(other)/'data/upgrades/maintenance.json', data)
+        receipt = {'kind':'buildings', 'phase':'confirmed', 'name':'Gold Mine',
+                   'at':'1970-01-01T00:03:20.000000+00:00', 'cost':42}
+        def check():
+            saved = {a['tag']:a['maintenance'] for a in accounts.snapshot()['accounts']}
+            self.assertEqual(saved[other['tag']], {})
+            self.assertEqual(saved[main['tag']]['categories']['research'], busy)
+            return saved[main['tag']]['categories']['buildings']
+        write(folder/'state.json', {'last_completed':receipt})
+        self.assertEqual(check(), busy | {'previous_start':{'name':'Gold Mine','at':200}})
+        self.assertEqual(json.loads((folder/'maintenance.json').read_text()), data)
+        for change in ({'phase':'rejected'}, {'at':301}, {'at':'1970-01-01T00:03:20'}, {'at':'bad'},
+                       {'name':''}, {'kind':'construction'}):
+            write(folder/'state.json', {'last_completed':receipt|change, 'pending':receipt})
+            self.assertEqual(check(), busy)
+        (folder/'state.json').write_text('bad json')
+        self.assertEqual(check(), busy)
+        write(folder/'state.json', {'last_completed':receipt})
+        busy['upgrades'] = [{'name':'Army Camp','estimated_end':900}]
+        write(folder/'maintenance.json', data)
+        self.assertEqual(check(), busy)
+
     def test_first_adoption_preserves_settings_and_verifies_backup(self):
         before = self.settings.read_bytes()
         account = self.register(roles=list(ROLES))

@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
@@ -73,7 +74,7 @@ class CaptureRecoveryTests(TestCase):
             trace.append('lease');yield;trace.append('released')
         def request(action,**kwargs):
             trace.append(action)
-            return self.running
+            return self.stopped if action == 'stop' else self.running
         def prepare(**kwargs):
             self.assertEqual(trace[-1],'released')
             self.assertEqual(kwargs,{'skip_updates':True, 'android_ensured':True})
@@ -109,6 +110,37 @@ class CaptureRecoveryTests(TestCase):
             self.recovery._run(self.config, True, self.service.controller.options)
         request.assert_called_once_with('status')
         self.service.controller.start.assert_not_called()
+
+    def test_stop_must_really_finish_before_ensure(self):
+        path, state, _, _ = self._saved_battle()
+        with patch('coc_bot.runtime.device_lease.DeviceLease'), \
+                patch.object(self.recovery, '_probe', return_value=True), \
+                patch.object(self.recovery.cancel, 'wait') as wait, \
+                patch('coc_bot.host_bridge.request', return_value=self.running) as request, \
+                patch.object(self.service.platform, 'prepare') as prepare:
+            self.recovery._run(self.config, True, self.service.controller.options)
+        self.assertEqual(wait.call_count, 4)
+        self.assertEqual([c.args[0] for c in request.call_args_list], ['status']*3 + ['stop'] + ['status']*4)
+        self.assertIn('did not stop', self.service.platform.snapshot()['error'])
+        prepare.assert_not_called()
+        self.service.controller.start.assert_not_called()
+        self.assertEqual(json.loads(path.read_text()), state)
+
+    def test_delayed_stop_can_finish_but_a_different_device_cannot_take_the_battle(self):
+        path, state, _, _ = self._saved_battle()
+        statuses = [self.running]*4 + [self.stopped, self.running | {'ip':'192.0.2.78'}]
+        with patch('coc_bot.runtime.device_lease.DeviceLease'), \
+                patch.object(self.recovery, '_probe', return_value=True), \
+                patch.object(self.recovery.cancel, 'wait') as wait, \
+                patch('coc_bot.host_bridge.request', side_effect=statuses) as request, \
+                patch.object(self.service.platform, 'prepare') as prepare:
+            self.recovery._run(self.config, True, self.service.controller.options)
+        wait.assert_called_once_with(1)
+        self.assertEqual([c.args[0] for c in request.call_args_list][-3:], ['stop', 'status', 'ensure'])
+        self.assertIn('device', self.service.platform.snapshot()['error'])
+        prepare.assert_not_called()
+        self.service.controller.start.assert_not_called()
+        self.assertEqual(json.loads(path.read_text()), state)
 
     def test_stopped_without_ip_starts_once_and_resumes_only_after_health_check(self):
         client = MagicMock()
@@ -201,6 +233,129 @@ class CaptureRecoveryTests(TestCase):
                 self.assertEqual(path.read_bytes(), value)
                 self.assertFalse((self.config.data_dir/'runtime/renderer-recovery.json').exists())
                 path.unlink()
+
+    def _saved_battle(self, age=300):
+        from coc_bot.accounts.store import write
+        self.config.farm_battle_timeout_seconds = 200
+        self.config.dry_run = False
+        root = self.config.data_dir
+        first = time.time() - age
+        path = root/'attack-planner/attack-pending.json'
+        journal = root/'debug/attack-executions'/('e'*32 + '.jsonl')
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        state = dict(version=1, id='a'*32, device=self.device, at=first-50, attempts=0,
+                     phase='deployment_finished', journal=journal.name, deployment_possible=True,
+                     entered_opponent=True, first_attempt_at=first, updated_at=first+25)
+        write(path, state)
+        write(path.with_name('camera-pending.json'), {'device':self.device, 'at':first-20})
+        events = [dict(at=first-8, event='started'),
+                  dict(at=first+5, event='deployment_verified', batch_size=20),
+                  dict(at=first+22, event='deployment_verified'),
+                  dict(at=first+24, event='finished', success=True, verified_taps=21,
+                       uncertain_tap=False, first_deploy_at=first, first_attempt_at=first)]
+        journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
+        return path, state, journal, events
+
+    def test_finished_deployment_waits_then_resumes_without_claiming_home(self):
+        from coc_bot.accounts.startup import idle_for_restart
+        path, state, journal, _ = self._saved_battle(40)
+        before = journal.read_bytes()
+        clock = [state['first_attempt_at'] + 40]
+        actions = []
+        def wait(seconds):
+            actions.append(('wait', seconds))
+            clock[0] += seconds
+        def request(action, **kwargs):
+            if action != 'status':
+                actions.append((action, clock[0]))
+            return self.stopped if action == 'stop' else self.running
+        def ready(**kwargs):
+            self.service.platform.update('ready','Recovered',ready=True)
+        with patch('coc_bot.runtime.device_lease.DeviceLease'), patch('time.time', side_effect=lambda:clock[0]), \
+                patch.object(self.recovery.cancel, 'wait', side_effect=wait), \
+                patch('coc_bot.host_bridge.request', side_effect=request), \
+                patch.object(self.recovery, '_probe', return_value=True), \
+                patch.object(self.service.platform, 'prepare', side_effect=ready):
+            self.recovery._run(self.config, True, self.service.controller.options)
+        self.assertEqual(actions, [('wait', 200), ('stop', clock[0]), ('ensure', clock[0])])
+        self.service.controller.start.assert_called_once()
+        self.assertFalse(idle_for_restart(self.config))
+        self.assertEqual(json.loads(path.read_text()), state)
+        self.assertTrue(path.with_name('camera-pending.json').exists())
+        self.assertFalse(path.with_name('last-attack.json').exists())
+        self.assertEqual(journal.read_bytes(), before)
+
+    def test_payment_appearing_during_android_startup_blocks_battle_handoff(self):
+        from coc_bot.accounts.store import write
+        path, state, _, _ = self._saved_battle()
+        def ready(**kwargs):
+            write(self.config.data_dir/'upgrades/state.json', {'pending':{'kind':'wall'}})
+            self.service.platform.update('ready','Recovered',ready=True)
+        with patch('coc_bot.runtime.device_lease.DeviceLease'), \
+                patch('coc_bot.host_bridge.request', side_effect=[self.stopped, self.stopped, self.running]), \
+                patch.object(self.service.platform,'prepare',side_effect=ready):
+            self.recovery._run(self.config, True, self.service.controller.options)
+        self.assertIn('pending action', self.service.platform.snapshot()['error'])
+        self.service.controller.start.assert_not_called()
+        self.assertEqual(json.loads(path.read_text()), state)
+
+    def test_verified_deployment_cannot_authorize_recovery_for_unrelated_action(self):
+        from coc_bot.accounts.store import write
+        from coc_bot.attack.recovery import can_recover_returning_attack
+        path, state, journal, events = self._saved_battle()
+        self.assertTrue(can_recover_returning_attack(self.config))
+        self.config.dry_run = True
+        self.assertFalse(can_recover_returning_attack(self.config))
+        self.config.dry_run = False
+        for name, value in [
+                ('layouts/state.json', {'draft':{'placement':True}}),
+                ('builder_base/setup.json', {'pending_payment':True}),
+                ('reinforcements/state.json', {'status':'send_unconfirmed'}),
+                ('upgrades/state.json', {'pending':{'kind':'research'}})]:
+            with self.subTest(name=name):
+                other = self.config.data_dir/name
+                write(other, value)
+                self.assertFalse(can_recover_returning_attack(self.config))
+                with self.assertRaises(RuntimeError):
+                    self.recovery._check_receipts(self.config, resume=True)
+                other.unlink()
+        with self.assertRaises(RuntimeError):
+            self.recovery._check_receipts(self.config, resume=False)
+        for field, value in [('success', False), ('uncertain_tap', True), ('verified_taps', 0),
+                             ('verified_taps', 22), ('first_attempt_at', 100), ('first_deploy_at', None)]:
+            with self.subTest(field=field):
+                journal.write_text(''.join(json.dumps(e)+'\n' for e in [*events[:-1], events[-1]|{field:value}]))
+                self.assertFalse(can_recover_returning_attack(self.config))
+                with self.assertRaises(RuntimeError):
+                    self.recovery._check_receipts(self.config, resume=True)
+        journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
+        for change in ({'phase':'deploying'}, {'journal':'../attack.jsonl'}, {'entered_opponent':False}):
+            write(path, state|change)
+            with self.assertRaises(RuntimeError):
+                self.recovery._check_receipts(self.config, resume=True)
+        write(path, state)
+        write(path.with_name('camera-pending.json'), {'device':'another device','at':state['at']})
+        with self.assertRaises(RuntimeError):
+            self.recovery._check_receipts(self.config, resume=True)
+
+    def test_stop_or_new_payment_blocks_restart_after_verified_deployment(self):
+        from coc_bot.accounts.store import write
+        for stop in (True, False):
+            with self.subTest(stop=stop):
+                self.recovery.cancel.clear()
+                path, state, _, _ = self._saved_battle(40 if stop else 300)
+                def probe(_):
+                    write(self.config.data_dir/'upgrades/state.json', {'pending':{'kind':'wall'}})
+                    return True
+                with patch('coc_bot.runtime.device_lease.DeviceLease'), \
+                        patch.object(self.recovery.cancel, 'wait', side_effect=lambda _:self.recovery.cancel.set()), \
+                        patch.object(self.recovery, '_probe', side_effect=probe) as check, \
+                        patch('coc_bot.host_bridge.request', return_value=self.running) as request:
+                    self.recovery._run(self.config, True, self.service.controller.options)
+                self.assertEqual(check.call_count, 0 if stop else 1)
+                self.assertEqual({c.args[0] for c in request.call_args_list}, {'status'})
+                self.assertEqual(json.loads(path.read_text()), state)
+                self.service.controller.start.assert_not_called()
 
     def test_restart_limit_survives_new_recovery_object_and_corruption_blocks(self):
         self.recovery._reserve_restart(self.config);self.recovery._reserve_restart(self.config)

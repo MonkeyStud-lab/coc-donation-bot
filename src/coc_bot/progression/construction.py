@@ -212,4 +212,5 @@ class Construction:
         from coc_bot.layouts.runner import dirty
         dirty(r.config)
         write_json(r.path,state)
-        return {'status':'started','message':row['name']+' construction confirmed','spent':row['cost'],'currency':row['currency']}
+        return {'status':'started','started_name':row['name'],'message':row['name']+' construction confirmed',
+                'spent':row['cost'],'currency':row['currency']}

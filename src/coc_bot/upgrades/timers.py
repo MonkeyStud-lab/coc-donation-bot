@@ -2,10 +2,53 @@
 from functools import lru_cache
 from pathlib import Path
 import re
+import subprocess
 import time
 
 import cv2
 import numpy as np
+import yaml
+
+from coc_bot.game_data import load_units
+from coc_bot.upgrades.policy import BUILDING_NAMES
+from coc_bot.upgrades.vision import compact, pet_name, text
+
+
+# Display vocabulary only. None of these additions change spending eligibility.
+_BUILDINGS = BUILDING_NAMES | {compact(name): name for name in (
+    'Town Hall', 'Clan Castle', 'Laboratory', 'Barracks', 'Dark Barracks', 'Spell Factory',
+    'Dark Spell Factory', 'Workshop', 'Hero Hall', 'Pet House', 'Barbarian King', 'Archer Queen',
+    'Grand Warden', 'Royal Champion', 'Minion Prince', 'Dragon Duke', 'Wall',
+)}
+
+
+@lru_cache(maxsize=1)
+def _research_names():
+    names = {compact(unit.name): unit.name for unit in load_units().values()}
+    names.update({compact(name): name for name in (
+        'Log Launcher', 'Thrower', 'Druid', 'Apprentice Warden', 'Invisibility Spell',
+        'Recall Spell', 'Overgrowth Spell', 'Revive Spell', 'Bat Spell', 'Skeleton Spell',
+    )})
+    return names
+
+
+def _row_name(row, kind, stop):
+    # Preserve the original row index even when one title cannot be read.
+    # Mask the name only, outside the clock and duration columns.
+    mask = cv2.inRange(row[6:44, 8:338], (0, 0, 210), (180, 75, 255))
+    if not mask.any() or mask[:, (0, -1)].any():
+        return None
+    letters = cv2.copyMakeBorder(255-mask, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=255)
+    label = text(letters, stop=stop).strip()
+    if kind == 'pets':
+        return pet_name(label)
+    if not re.fullmatch(r"[a-zA-Z .’'\-]+", label):
+        return None
+    key = compact(label)
+    if kind == 'research':
+        return _research_names().get(key)
+    # The joined t/l in Castle also occurs in the confirmation title.
+    return _BUILDINGS.get('clancastle' if key == 'clancastile' else key)
 
 
 @lru_cache(maxsize=1)
@@ -73,33 +116,49 @@ def detail_estimates(frame):
         return []
 
 
-def menu_estimates(frame, availability):
-    """Return absolute estimated finishes only for a complete set of active rows.
+def menu_status(frame, availability, kind=None, stop=None):
+    """Read each name and finish together, never zip names with sorted times.
 
     Caller has already verified the Home tab and read its free/total counter.
     Suggested purchases also have clocks. Require an aligned progress bar,
     clock and legible duration for every occupied slot before reporting the next.
     """
+    empty = {'upgrades': [], 'estimated_ends': []}
     if not isinstance(frame, np.ndarray) or not availability or frame.shape != (1048, 1853, 3):
-        return []
+        return empty
     free, total = availability
     if not 0 <= free < total <= 6:
-        return []
+        return empty
     observed = time.time()
-    ends = []
-    try:
-        for index in range(total - free):
+    items = []
+    for index in range(total - free):
+        if stop and stop():
+            return empty
+        item = {'name': None, 'estimated_end': None}
+        items.append(item)
+        try:
             y = 106 + 57 * index
             row = cv2.cvtColor(frame[y-26:y+26, 1360:1841], cv2.COLOR_BGR2HSV)
             bar = cv2.inRange(row[:, :13], (35, 60, 65), (90, 255, 255))
             clock = cv2.inRange(row[11:41, -25:], (16, 125, 150), (35, 255, 255))
             if np.count_nonzero(bar.any(axis=1)) < 32 or np.count_nonzero(clock) < 75:
-                return []
+                continue
+        except cv2.error:
+            continue
+        try:
             seconds = _read_label(row[11:41, 341:454])
-            if seconds is None:
-                return []
-            ends.append(observed + seconds)
-    except (cv2.error, OSError, ValueError):
-        # A missing timer asset must not interrupt the bot's normal work.
-        return []
-    return sorted(ends)
+            if seconds:
+                item['estimated_end'] = observed + seconds
+        except (cv2.error, OSError, ValueError):
+            pass  # The title is still useful without a readable timer.
+        if kind in ('buildings', 'research', 'pets'):
+            try:
+                item['name'] = _row_name(row, kind, stop)
+            except (cv2.error, OSError, ValueError, subprocess.TimeoutExpired, yaml.YAMLError):
+                kind = None  # Do not retry an unavailable OCR engine for every builder.
+    ends = [item['estimated_end'] for item in items]
+    return {'upgrades': items, 'estimated_ends': sorted(ends) if all(ends) else []}
+
+
+def menu_estimates(frame, availability):
+    return menu_status(frame, availability)['estimated_ends']

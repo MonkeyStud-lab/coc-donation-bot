@@ -7,16 +7,26 @@ from coc_bot.accounts.store import read
 
 def unresolved(config):
     from coc_bot.attack.recovery import pending
+    return pending(config) or _other_pending(config)
+
+
+def _other_pending(config):
     from coc_bot.builder_base.runner import pending as builder_pending
     layout = read(config.data_dir/'layouts/state.json', {})
-    return (pending(config) or builder_pending(config)
+    return (builder_pending(config)
             or read(config.data_dir/'upgrades/state.json', {}).get('pending')
             or layout.get('pending') or layout.get('last_survey', {}).get('payment'))
 
 
 def idle_for_restart(config):
+    from coc_bot.attack.recovery import pending
+    return not pending(config) and idle_outside_attack(config)
+
+
+def idle_outside_attack(config):
+    """Callers must separately account for attack and camera checkpoints."""
     draft = read(config.data_dir/'layouts/state.json', {}).get('draft') or {}
-    return not (unresolved(config)
+    return not (_other_pending(config)
                 or draft.get('placement') or draft.get('payment')
                 or read(config.data_dir/'builder_base/setup.json', {}).get('pending_payment')
                 or read(config.data_dir/'builder_base/upgrades.json', {}).get('pending')

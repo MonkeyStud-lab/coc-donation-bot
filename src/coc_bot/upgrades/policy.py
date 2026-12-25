@@ -6,7 +6,7 @@ PROTECTED = {
     'darkspellfactory','workshop','herohall','pethouse','barbarianking','archerqueen',
     'grandwarden','royalchampion','minionprince','dragonduke','battlemachine','battlecopter',
 }
-BUILDINGS = {compact(name) for name in (
+BUILDING_NAMES = {compact(name): name for name in (
     "Blacksmith", "Builder's Hut", "Army Camp", "Gold Mine", "Elixir Collector",
     "Dark Elixir Drill", "Gold Storage", "Elixir Storage", "Dark Elixir Storage",
     "Cannon", "Archer Tower", "Mortar", "Air Defense", "Wizard Tower", "Air Sweeper",
@@ -15,6 +15,7 @@ BUILDINGS = {compact(name) for name in (
     "Multi-Gear Tower", "Firespitter", "Bomb", "Giant Bomb", "Air Bomb", "Seeking Air Mine",
     "Spring Trap", "Skeleton Trap", "Tornado Trap",
 )}
+BUILDINGS = set(BUILDING_NAMES)
 
 
 def reason(config, kind, candidate, balances, availability):

@@ -82,8 +82,14 @@ Page switching has no animation. See [Harbor design and accessibility](UI_INTERF
   and one activity feed. Live view is available from every page.
 - **Accounts:** saved villages, roles, verified clan groups, and automatic visits.
   Builders, Laboratory and Pets show the last recorded result and the local
-  time of that check. Countdown estimates come from the game's running upgrade
-  timers. Reaching zero means another check is needed to confirm completion.
+  time of that check. Each readable active building, research item or pet has
+  its own row. Its name and countdown come from the same in-game row, including
+  when two builders are working on the same building type. Expand a category
+  for estimated finish times. Reaching zero calls for another check to confirm
+  completion. A missing title or timer remains unknown. Older busy checks can
+  show a separately dated **Last started** entry from a confirmed purchase.
+  It does not identify a current builder or assign a name to an older timer.
+  Reading the page never switches accounts or triggers an upgrade check.
 - **Settings:** category navigation, search across visible settings, and help
   beside each field. Advanced controls and raw developer values retain their
   existing switches. Changing categories preserves unsaved edits.

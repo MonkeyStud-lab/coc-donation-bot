@@ -89,19 +89,30 @@ class CaptureRecovery:
             raise RuntimeError('Android recovery limit reached (two restarts per hour). Inspect the host.')
         write_json(path, {'attempts': [*recent, now]})
 
-    def _check_receipts(self, config):
-        from coc_bot.accounts.startup import unresolved
-        from coc_bot.accounts.store import read
+    def _check_receipts(self, config, *, resume):
+        from coc_bot.accounts.startup import idle_outside_attack
+        from coc_bot.attack.recovery import pending, verified_deployment
         from coc_bot.config import load_config
         if self.service.accounts:
             store = self.service.accounts.store
-            store.require_ready()
+            owner = store.require_ready()
             with store.scope():
-                config = load_config()
-        if (unresolved(config) or read(config.data_dir / 'builder_base/upgrades.json', {}).get('pending')
-                or read(config.data_dir / 'reinforcements/state.json', {}).get('status')
-                in ('send_pending', 'send_unconfirmed')):
+                current = load_config()
+            if (current.adb_device != config.adb_device or current.data_dir != config.data_dir
+                    or owner and current.account_tag != owner['tag']):
+                raise RuntimeError('Account or device changed during capture recovery')
+            config = current
+        if not idle_outside_attack(config):
             raise RuntimeError('Review the pending action before Android recovery')
+        if not pending(config):
+            return None
+        # Only the interrupted live worker may return from a fully verified
+        # deployment. A viewer failure, old camera marker or tap intent cannot.
+        if resume and not getattr(config, 'dry_run', False):
+            receipt = verified_deployment(config)
+            if receipt:
+                return receipt
+        raise RuntimeError('Review the pending attack before Android recovery')
 
     def _probe_running(self, config, status):
         from coc_bot.host_bridge import request
@@ -124,21 +135,55 @@ class CaptureRecovery:
             raise RuntimeError('Capture is still unavailable after unfreezing Waydroid; retry startup')
         return restart
 
-    def _ensure_capture_session(self, config, platform):
+    def _stop_session(self, config):
+        from coc_bot.host_bridge import request, startup_status
+        # Waydroid can swallow a stop error (e.g. exhausted file descriptors)
+        # and return the old live session. Never treat that as a fresh start.
+        status = request('stop', timeout=60)
+        for attempt in range(5):
+            self.check_cancel()
+            if status['ip'] and str(status['ip']) + ':5555' != config.adb_device:
+                raise RuntimeError('Managed device changed while stopping Waydroid')
+            if status['session'] == status['container'] == 'STOPPED':
+                return
+            if attempt < 4:
+                self.cancel.wait(1)
+                self.check_cancel()
+                status = startup_status()
+        raise RuntimeError('Waydroid did not stop. Check the host service logs and open-file limit before retrying.')
+
+    def _ensure_capture_session(self, config, platform, *, resume):
         from coc_bot.runtime.device_lease import DeviceLease
         from coc_bot.host_bridge import request, startup_status, HELPER_REFRESH_REQUIRED, STARTUP_TIMEOUT_SECONDS
         initial = startup_status()
         stopped = initial['session'] == initial['container'] == 'STOPPED'
         with DeviceLease(config.adb_device, recovery=stopped):
             self.check_cancel()
-            self._check_receipts(config)
+            receipt = self._check_receipts(config, resume=resume)
+            if receipt:
+                # Give a battle its full duration even if its screen is frozen.
+                # Normal checkpoint recovery still has to prove Home and identity.
+                until = receipt.wait_until
+                remaining = until - time.time()
+                if remaining > 0:
+                    platform.update('recovering', 'Waiting for the verified battle to finish before Android recovery')
+                    self.cancel.wait(remaining)
+                    self.check_cancel()
+                    if time.time() < until:
+                        raise RuntimeError('Battle wait interrupted; Android restart blocked')
+                if self._check_receipts(config, resume=resume) != receipt:
+                    raise RuntimeError('Interrupted battle changed during recovery')
             status = startup_status()
             if stopped != (status['session'] == status['container'] == 'STOPPED'):
                 raise RuntimeError('Waydroid session changed during capture recovery')
             if stopped and status['ip'] and config.adb_device != str(status['ip']) + ':5555':
                 raise RuntimeError('Managed device changed during capture recovery')
-            if not stopped and not self._probe_running(config, status):
-                return False
+            restart = stopped or self._probe_running(config, status)
+            self.check_cancel()
+            if self._check_receipts(config, resume=resume) != receipt:
+                raise RuntimeError('Pending action changed during the renderer probe')
+            if not restart:
+                return False, receipt
             self.check_cancel()
             if status.get('recovery_lease') is not True:
                 raise RuntimeError(HELPER_REFRESH_REQUIRED)
@@ -152,11 +197,14 @@ class CaptureRecovery:
             self.check_cancel()
             if not stopped:
                 platform.update('recovering', 'Restarting stalled Waydroid renderer')
-                request('stop', timeout=60)
+                self._stop_session(config)
                 self.check_cancel()
             platform.update('recovering', 'Starting managed Waydroid session')
-            request('ensure', timeout=STARTUP_TIMEOUT_SECONDS)
-        return True
+            started = request('ensure', timeout=STARTUP_TIMEOUT_SECONDS)
+            if receipt and (started.get('session') != 'RUNNING' or started.get('container') != 'RUNNING'
+                            or str(started.get('ip')) + ':5555' != config.adb_device):
+                raise RuntimeError('Cannot verify the device for the interrupted attack after Android startup')
+        return True, receipt
 
     def _run(self, config, resume, options):
         service, platform = self.service, self.service.platform
@@ -169,7 +217,9 @@ class CaptureRecovery:
                 if time.monotonic() >= deadline:
                     raise RuntimeError('Bot did not release Android; automatic restart blocked')
             self.check_cancel()
-            if self._ensure_capture_session(config, platform):
+            live = resume and not getattr(options, 'dry_run', False)
+            restarted, receipt = self._ensure_capture_session(config, platform, resume=live)
+            if restarted:
                 self.check_cancel()
                 platform.cancel = self.cancel
                 # Startup may publish a new IP. Reacquire its ordinary lease
@@ -183,6 +233,9 @@ class CaptureRecovery:
             with service.lock:
                 self.check_cancel()
                 if resume and not service.controller.snapshot().closing:
+                    if receipt and self._check_receipts(config, resume=live) != receipt:
+                        raise RuntimeError('Interrupted battle changed before the bot could resume')
+                    self.check_cancel()
                     if not service._start_bot(options):
                         raise RuntimeError('Android recovered, but the bot could not resume')
             logger.info('Android capture recovered{}', ' — bot resumed with checkpoint recovery' if resume else '')

@@ -737,6 +737,8 @@ class DonationBot:
                     'at':time.time(),'status':result.get('status'),'message':result.get('message'),
                     'availability':result.get('availability'),
                     'estimated_ends':result.get('estimated_ends', []),
+                    'upgrades':result.get('upgrades', []),
+                    'started_name':result.get('started_name') if result.get('status') == 'started' else None,
                     'retry_other_candidates':result.get('retry_other_candidates') is True}
                 if result.get('status')=='needs_review' and runner.state().get('pending'):
                     if not only_kind:maintenance['remaining'] = queue

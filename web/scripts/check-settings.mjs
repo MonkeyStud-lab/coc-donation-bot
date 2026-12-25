@@ -39,6 +39,32 @@ try {
   assert.ok(cards(now,{pets:{at:checked,status:'nothing_eligible',availability:[1,1]}}).includes('No eligible upgrade'));
   assert.ok(!cards(now,{research:categories.research}).includes('Pets'));
   assert.ok(cards(now,{research:{at:checked,status:'needs_review'}}).includes('Needs review'));
+  const named={
+    buildings:{at:checked,status:'busy',availability:[0,4],upgrades:[
+      {name:'Army Camp',estimated_end:now+86400}, {name:'Gold Mine',estimated_end:now+7200},
+      {name:null,estimated_end:now+1800}, {name:'Gold Mine',estimated_end:null}]},
+    research:{at:checked,status:'busy',upgrades:[{name:'Electro Dragon',estimated_end:now+3600}]},
+    pets:{at:checked,status:'busy',upgrades:[{name:'L.A.S.S.I',estimated_end:now+900}]},
+  };
+  const summary=html=>[...html.matchAll(/<summary>(.*?)<\/summary>/g)].map(m=>m[1].replace(/<[^>]*>/g,' '));
+  const [builders,lab,pets]=summary(cards(now,named));
+  assert.match(builders,/Name unavailable\s+30m left/);
+  assert.match(builders,/Army Camp\s+1d 0h left/);
+  assert.match(builders,/Gold Mine\s+2h 0m left/);
+  assert.match(builders,/Gold Mine\s+Timer unavailable/);
+  assert.match(lab,/Electro Dragon\s+1h 0m left/);
+  assert.match(pets,/L\.A\.S\.S\.I\s+15m left/);
+  assert.match(summary(cards(now+900,named))[2],/L\.A\.S\.S\.I\s+Estimate passed/);
+  assert.ok(!cards(now+900,named).includes('Completed'));
+  const old={at:checked,status:'started',message:'Gold Storage purchase accepted (menu)'};
+  assert.match(summary(cards(now,{buildings:old}))[0],/Started\s+Gold Storage/);
+  const previous_start={name:'Archer Tower',at:checked-3600};
+  const previous=cards(now,{buildings:{...categories.buildings,previous_start}});
+  assert.match(summary(previous)[0],/Last started\s+Archer Tower/);
+  assert.ok(previous.includes(new Date(previous_start.at*1000).toISOString()));
+  assert.ok(!cards(now,{buildings:{...named.buildings,previous_start}}).includes('Archer Tower'));
+  assert.ok(!summary(cards(now,{buildings:{...old,status:'blocked',started_name:'Gold Storage'}}))[0].includes('Gold Storage'));
+  assert.ok(!cards(now,{research:{...old,started_name:'<script>unsafe</script>'}}).includes('<script>'));
   console.log('Account status, last check, countdown and expiry passed');
   function luminance(hex){
     const rgb=hex.match(/[0-9a-f]{2}/gi).map(x=>parseInt(x,16)/255)

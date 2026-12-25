@@ -8,8 +8,10 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
+from typing import NamedTuple
 import uuid
 
 import cv2
@@ -101,6 +103,53 @@ class AttackCheckpoint:
 def pending(config):
     return ((config.data_dir/'attack-planner/attack-pending.json').exists() or
             (config.data_dir/'attack-planner/camera-pending.json').exists())
+
+
+class VerifiedDeployment(NamedTuple):
+    checkpoint: dict
+    camera: dict | None
+    wait_until: float
+
+
+def verified_deployment(config) -> VerifiedDeployment | None:
+    """Read-only proof for renderer recovery. Never confirms Home or clears a checkpoint."""
+    from coc_bot.accounts.store import read
+    state = AttackCheckpoint(config).load()
+    if (not state or state['phase'] not in ('deployment_finished', 'returning_home', 'home_confirmed')
+            or state.get('deployment_possible') is not True or state.get('entered_opponent') is not True
+            or not re.fullmatch(r'[a-f0-9]{32}', state['id'])
+            or not isinstance(state.get('journal'), str)
+            or not re.fullmatch(r'[a-f0-9]{32}\.jsonl', state['journal'])):
+        return None
+    journal = config.data_dir/'debug/attack-executions'/state['journal']
+    if not journal.is_file() or journal.is_symlink() or journal.stat().st_size > 2_000_000:
+        return None
+    events = [json.loads(line) for line in journal.read_text(encoding='utf-8').splitlines()]
+    if (len(events) < 3 or not all(isinstance(e, dict) for e in events)
+            or events[0].get('event') != 'started' or events[-1].get('event') != 'finished'
+            or any(e.get('event') in ('started', 'finished') for e in events[1:-1])):
+        return None
+    end = events[-1]
+    batches = [e.get('batch_size', 1) for e in events if e.get('event') == 'deployment_verified']
+    if (end.get('success') is not True or end.get('uncertain_tap') is not False
+            or type(end.get('verified_taps')) is not int or not batches
+            or any(type(size) is not int or size <= 0 for size in batches)
+            or sum(batches) != end['verified_taps']
+            or end.get('first_attempt_at') != state.get('first_attempt_at')):
+        return None
+    times = [state['at'], events[0].get('at'), end.get('first_attempt_at'), end.get('first_deploy_at'),
+             *(e.get('at') for e in events if e.get('event') == 'deployment_verified'),
+             end.get('at'), state.get('updated_at')]
+    if (any(type(t) not in (float, int) or not math.isfinite(t) or t <= 0 for t in times)
+            or times != sorted(times) or times[-1] > time.time()):
+        return None
+    marker = config.data_dir/'attack-planner/camera-pending.json'
+    camera = read(marker, {}) if marker.exists() else None
+    if camera is not None and (camera.get('device') != config.adb_device
+            or type(camera.get('at')) not in (int, float)
+            or not state['at'] <= camera['at'] <= state['first_attempt_at']):
+        return None
+    return VerifiedDeployment(state, camera, end['first_deploy_at'] + max(240, config.farm_battle_timeout_seconds))
 
 
 def finish_attack(session, *, tracker=None):
@@ -251,6 +300,7 @@ def accept_automatic_home_camera(session):
 
 def can_recover_returning_attack(config, *, allow_search=False):
     """A post-battle relaunch must not interrupt a different pending action."""
+    from coc_bot.accounts.startup import idle_outside_attack
     if config.dry_run:
         return False
     state = AttackCheckpoint(config).load()
@@ -258,19 +308,13 @@ def can_recover_returning_attack(config, *, allow_search=False):
         return False
     search = (allow_search and state['phase'] == 'matchmaking'
               and state.get('deployment_possible') is False and not state.get('entered_opponent'))
-    if state['phase'] != 'returning_home' and not search:
+    if state['phase'] == 'deployment_finished':
+        receipt = verified_deployment(config)
+        if not receipt or receipt.checkpoint != state or time.time() < receipt.wait_until:
+            return False
+    elif state['phase'] != 'returning_home' and not search:
         return False
-    from coc_bot.accounts.store import read
-    from coc_bot.builder_base.runner import pending as builder_pending
-    layout = read(config.data_dir/'layouts/state.json', {})
-    return not (
-        builder_pending(config)
-        or read(config.data_dir/'builder_base/upgrades.json', {}).get('pending')
-        or read(config.data_dir/'upgrades/state.json', {}).get('pending')
-        or layout.get('pending') or layout.get('last_survey', {}).get('payment')
-        or read(config.data_dir/'reinforcements/state.json', {}).get('status')
-        in ('send_pending', 'send_unconfirmed')
-    )
+    return idle_outside_attack(config)
 
 
 def reserve_return_notice(checkpoint, attack_id, view):
@@ -448,8 +492,14 @@ def _recover_attack(session, *, tracker, verify_account):
     previous = None
     previous_at = 0.
     reload_grace_until = 0.
-    returning = state['phase'] in ('returning_home', 'home_confirmed')
     logger.warning('Recovering interrupted attack ({}) — deployment will not be replayed', state['phase'])
+    if state['phase'] == 'deployment_finished' and can_recover_returning_attack(session.config):
+        # Android may have restarted before Return Home was ever tapped. Use
+        # the return navigator in memory only. The receipt stays unchanged
+        # until a real control or destination is verified on the new screen.
+        state = state | {'phase': 'returning_home'}
+        verify_account = True
+    returning = state['phase'] in ('returning_home', 'home_confirmed')
     if state['phase']=='aborting_unstarted' and not state.get('deployment_possible'):
         from coc_bot.attack.abort import leave_unstarted_opponent
         leave_unstarted_opponent(session)

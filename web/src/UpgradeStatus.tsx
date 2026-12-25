@@ -3,9 +3,12 @@ import {Icon} from './ui';
 
 const labels = {buildings:'Builders', research:'Laboratory', pets:'Pets'};
 type Kind = keyof typeof labels;
+type Upgrade = {name?:string|null; estimated_end?:number|null};
 type Check = {
   at:number; status:string; message?:string|null; availability?:[number,number]|null;
   estimated_ends?:number[];
+  upgrades?:Upgrade[]; started_name?:string|null;
+  previous_start?:{name:string; at:number};
 };
 export type Maintenance = {categories?:Partial<Record<Kind,Check>>};
 
@@ -42,6 +45,18 @@ function remaining(end:number, now:number) {
   return minutes ? `${minutes}m` : '<1m';
 }
 
+function validEnd(value?:number|null):value is number {
+  return typeof value==='number' && Number.isFinite(value) && value>0;
+}
+
+function startedName(check:Check) {
+  if (check.status!=='started') return null;
+  // Older records only named the accepted purchase in the result sentence.
+  return check.started_name?.trim() || check.message?.match(
+    /^(.{1,64}) (?:purchase accepted \((?:menu|home|running)\)|upgrade is running|construction confirmed)$/
+  )?.[1];
+}
+
 function timestamp(seconds:number, now:number) {
   const date = new Date(seconds*1000);
   if (!Number.isFinite(date.getTime()) || seconds<=0) return 'Unknown';
@@ -55,7 +70,15 @@ export function UpgradeStatus({maintenance,now}:{maintenance?:Maintenance;now:nu
   return <div className="maintenance-status">{(Object.keys(labels) as Kind[]).map(kind=>{
     const check = maintenance?.categories?.[kind];
     if (!check) return null;
-    const ends = (check.estimated_ends ?? []).filter(end=>Number.isFinite(end) && end>0).sort((a,b)=>a-b);
+    const rows = (check.upgrades ?? []).map(row=>({
+      name:row.name?.trim(), end:validEnd(row.estimated_end)?row.estimated_end:null,
+    })).sort((a,b)=>(a.end??Infinity)-(b.end??Infinity));
+    // Numeric-only legacy timers have no slot identity. Never match by index.
+    const named = rows.some(row=>row.name);
+    const prior = !named && check.status==='busy' && check.previous_start;
+    const started = startedName(check);
+    const showStart = started && !rows.some(row=>row.name?.toLowerCase()===started.toLowerCase());
+    const ends = (check.estimated_ends ?? []).filter(validEnd).sort((a,b)=>a-b);
     const next = ends[0];
     const expired = next!==undefined && next<=now;
     const attention = ['needs_review','blocked','changed','stopped','no_room'].includes(check.status);
@@ -71,13 +94,27 @@ export function UpgradeStatus({maintenance,now}:{maintenance?:Maintenance;now:nu
           <i className={'status-dot '+(attention?'failed':next&&!expired?'connected':'working')}/>
           {labels[kind]}<span className="upgrade-result">{lastResult(kind, check)}</span><Icon name="chevron" size={14}/>
         </span>
+        {named && rows.map(({name,end},i)=><span className="upgrade-item" key={i}>
+          <span>{name || 'Name unavailable'}</span>
+          <span className={end&&end>now?'countdown':''}>{!end?'Timer unavailable':
+            end<=now?'Estimate passed':remaining(end,now)+' left'}</span>
+        </span>)}
+        {showStart && <span className="upgrade-start">Started <strong>{started}</strong></span>}
+        {prior && <span className="upgrade-start">Last started <strong>{prior.name}</strong> · {timestamp(prior.at,now)}</span>}
         <span className="upgrade-timing">
-          <span className={next&&!expired?'countdown':''}>{timing}</span>
-          <span>Checked {timestamp(check.at,now)}</span>
+          {!named&&<span className={next&&!expired?'countdown':''}>{timing}</span>}
+          <span className="checked-at">Checked {timestamp(check.at,now)}</span>
         </span>
       </summary>
       <p>{check.message||lastResult(kind,check)}</p>
-      {ends.length>0&&<div className="upgrade-estimates">
+      {named && rows.some(row=>row.end)&&<div className="upgrade-estimates">
+        <span>Estimated finish</span>
+        {rows.map(({name,end},i)=>end&&<div key={i}>
+          <span>{name||'Name unavailable'}</span>
+          {end<=now?'Awaiting recheck':timestamp(end,now)}
+        </div>)}
+      </div>}
+      {!named&&ends.length>0&&<div className="upgrade-estimates">
         <span>Estimated {ends.length>1?'finish times':'finish'}</span>
         {ends.map((end,i)=><div key={i}>{timestamp(end,now)}
           <span>{end<=now?'Awaiting recheck':remaining(end,now)+' left'}</span></div>)}

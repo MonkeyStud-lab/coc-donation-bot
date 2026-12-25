@@ -245,6 +245,20 @@ updates are skipped during this recovery. The previous bot options are resumed
 only if recovery succeeds and Stop has not been requested. Attack deployments
 and upgrade purchases remain governed by their existing durable journals.
 
+If capture stalls after deployment, only the interrupted live worker can use
+the battle return path. A device-matched checkpoint must agree with a finished
+journal, including the first attempt, positive verified deployment count and
+no uncertain tap. Recovery waits at least four minutes from the first deployment
+or the configured battle timeout, whichever is longer. Stop cancels the wait.
+Other pending actions, a camera marker alone or ambiguous evidence block it.
+The host must confirm shutdown before starting a replacement session. The
+bot checks ownership and the saved battle again before resuming. It never
+replays the deployment or counts this check as a return Home. Normal account
+and Home verification still apply. If Android restarted before a Return Home
+tap was possible, the same elapsed battle evidence allows the return navigator
+to handle a verified results or welcome dialog before checking the village
+identity. The battle stays pending through the camera and clan chat checks.
+
 `data/runtime/renderer-recovery.json` reserves restart attempts before shutdown:
 at most two per hour across app restarts. An in-process five-minute cooldown
 also bounds transient probes. Bad history, competing owners, an unconfirmed

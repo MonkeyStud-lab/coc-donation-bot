@@ -1,7 +1,42 @@
 """Accounts use the controller's ownership and cancellation, never a second bot."""
-from coc_bot.accounts.store import AccountStore, roles
+from datetime import datetime
+
+from coc_bot.accounts.store import AccountStore, read, roles
 from coc_bot.accounts.navigation import AccountNavigator, saved_switch
 from coc_bot.runtime.device_lease import DeviceLease
+
+
+def _maintenance(folder, tag):
+    """Enrich an unnamed busy check with separate history, never a slot assignment."""
+    record = read(folder/'maintenance.json', {})
+    if record.get('account') != tag:
+        return {}
+    unnamed = {kind: check for kind, check in record.get('categories', {}).items()
+               if kind in ('buildings', 'research', 'pets') and isinstance(check, dict)
+               and check.get('status') == 'busy'
+               and not any(row.get('name') for row in check.get('upgrades') or [] if isinstance(row, dict))}
+    if not unnamed:
+        return record
+    try:
+        receipt = read(folder/'state.json', {}).get('last_completed')
+    except ValueError:
+        return record  # Unavailable history must not hide the other accounts.
+    if not isinstance(receipt, dict) or receipt.get('phase') != 'confirmed':
+        return record
+    kind, name, at = (receipt.get(key) for key in ('kind', 'name', 'at'))
+    check = unnamed.get(kind) if isinstance(kind, str) else None
+    # Purchase journals use UTC ISO timestamps, maintenance uses Unix seconds.
+    if isinstance(at, str):
+        try:
+            moment = datetime.fromisoformat(at)
+            at = moment.timestamp() if moment.tzinfo else None
+        except (ValueError, OSError, OverflowError):
+            return record
+    if (check and isinstance(name, str) and 0 < len(name.strip()) <= 64
+            and type(at) in (float, int) and type(check.get('at')) in (float, int)
+            and 0 < at <= check['at'] < float('inf')):
+        check['previous_start'] = {'name': name.strip(), 'at': at}
+    return record
 
 
 class Accounts:
@@ -14,12 +49,10 @@ class Accounts:
         rotation=RotationStore(self.store).load()
         from coc_bot.accounts.clan import membership
         import time
-        from coc_bot.accounts.store import read
         accounts=[]
         for a in state['accounts']:
-            maintenance=read(self.store.profile(a)/'data/upgrades/maintenance.json',{})
             accounts.append(a|{'clan_tag':membership(self.store,a,time.time()),
-                               'maintenance':maintenance if maintenance.get('account')==a['tag'] else {}})
+                               'maintenance':_maintenance(self.store.profile(a)/'data/upgrades', a['tag'])})
         return {k: state[k] for k in ('active', 'pending')} | {'accounts':accounts,'rotation':rotation}
 
     def configure_rotation(self, **values):

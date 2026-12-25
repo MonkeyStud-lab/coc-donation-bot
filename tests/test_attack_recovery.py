@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import numpy as np
 import cv2
@@ -339,6 +340,37 @@ class RecoveryTests(TestCase):
                          [call(*close, jitter=0), call(*okay, jitter=0)])
         verify.assert_called_once()
         self.session.input.back.assert_not_called()
+        self.assertFalse(self.checkpoint.path.exists())
+
+    def test_expired_verified_deployment_handles_a_return_dialog_before_verifying_identity(self):
+        from coc_bot.attack.recovery import can_recover_returning_attack, _return_notice
+        first = time.time() - 3600
+        journal = self.config.data_dir/'debug/attack-executions'/('e'*32+'.jsonl')
+        journal.parent.mkdir(parents=True)
+        events = [
+            dict(event='started', at=first-8),
+            dict(event='deployment_verified', at=first+5),
+            dict(event='finished', at=first+6, success=True, uncertain_tap=False, verified_taps=1,
+                 first_attempt_at=first, first_deploy_at=first),
+        ]
+        journal.write_text(''.join(json.dumps(e)+'\n' for e in events))
+        self.checkpoint.update('deployment_finished', at=first-20, entered_opponent=True,
+                               first_attempt_at=first, journal=journal.name)
+        self.assertFalse(can_recover_returning_attack(replace(self.config, farm_battle_timeout_seconds=7200)))
+        self.assertTrue(can_recover_returning_attack(self.config))
+        defense = cv2.imread(str(Path(__file__).parent/'fixtures/accounts/welcome-after-defense.png'))
+        self.session.capture.screenshot.side_effect = [defense, defense.copy(), self.frame, self.frame]
+        self.mocks[2].return_value = True
+        self.nav.classifier._clan_chat_anchor_visible.side_effect = [False, True]
+        def identity(*args):
+            self.assertEqual(self.checkpoint.load()['phase'], 'deployment_finished')
+            self.tracker.mark_farm_success.assert_not_called()
+            self.session.input.tap.assert_called_once_with(*_return_notice(defense), jitter=0)
+        with patch('coc_bot.accounts.navigation.verify_session', side_effect=identity) as verify:
+            self.assertTrue(recover_attack(self.session, tracker=self.tracker))
+        verify.assert_called_once()
+        self.nav.donation_nav.ensure_clan_chat.assert_called_once()
+        self.tracker.mark_farm_success.assert_called_once()
         self.assertFalse(self.checkpoint.path.exists())
 
     def test_changing_store_notice_never_confirms_the_same_x_or_retries(self):

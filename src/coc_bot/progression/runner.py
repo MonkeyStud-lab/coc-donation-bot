@@ -322,7 +322,7 @@ class ProgressionRunner(UpgradeRunner):
             frame = self.open_menu(kind)
             if frame is None:return {'status':'stopped'}
             availability=self.reader.availability(frame,kind)
-            slots = self._slot_status(frame, availability)
+            slots = self._slot_status(frame, availability, kind)
             reserve=self.config.upgrade_builders_reserved if kind=='buildings' else 0
             if availability is not None and availability[0]<=reserve:
                 return {'status':'busy', **slots,

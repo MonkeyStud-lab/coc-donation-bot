@@ -336,6 +336,37 @@ sudo systemctl restart waydroid-container.service
 ```
 
 Then Retry startup. Do not reset Android or uninstall Clash for this condition.
+
+If Waydroid reports a stopped container but its old processes persist, inspect
+the service logs and `/var/lib/waydroid/waydroid.log` for `Too many open files`.
+When the manager runs out of file descriptors, it can fail to query LXC or
+stop its old session. A healthy dashboard does not prove Android recovered.
+Inspect the running limit and the service's next-start settings separately.
+
+```bash
+unit=waydroid-container.service
+pid=$(systemctl show "$unit" -p MainPID --value)
+grep 'Max open files' "/proc/$pid/limits"
+systemctl show "$unit" -p LimitNOFILESoft -p LimitNOFILE -p DropInPaths
+```
+
+For a confirmed exhausted 1,024 soft limit with a 524,288 hard limit, a host
+administrator can raise only the Waydroid manager's soft limit. Verify the
+PID belongs to the same running service first. Save the setting for future
+starts using a dedicated drop-in on systems supporting `systemctl edit --stdin`.
+
+```bash
+test "$pid" -gt 1 && test "$pid" = "$(systemctl show "$unit" -p MainPID --value)" &&
+  sudo prlimit --pid "$pid" --nofile=65536:524288
+printf '[Service]\nLimitNOFILE=65536:524288\n' |
+  sudo systemctl edit --stdin --drop-in=90-coc-file-limit.conf "$unit"
+```
+
+Recheck the live limit and the drop-in. This gives the service room to stop
+normally. Investigate continuing descriptor growth separately. Before any
+session restart, verify exclusive ownership, no live battle and no unsettled
+payment or placement. Preserve pending receipts for the normal return flow.
+
 After any game update, check layout/calibration and preview affected operations;
 a successful APK update does not establish recognition compatibility.
 

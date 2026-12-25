@@ -681,7 +681,8 @@ class UpgradeSchedulingTests(unittest.TestCase):
                      'visit':99, 'remaining':['buildings']})
         panel = np.zeros((1048,1853,3),np.uint8)
         panel[:,1350:] = cv2.imread(str(Path(__file__).parent/'fixtures/upgrades/pet-running-panel.png'))
-        with patch.object(ProgressionRunner,'open_menu',return_value=panel) as opened, \
+        with patch('coc_bot.upgrades.timers.text', return_value='L.A.S.S.I'), \
+             patch.object(ProgressionRunner,'open_menu',return_value=panel) as opened, \
              patch.object(ProgressionRunner,'close'), patch('time.time',return_value=501):
             self.assertTrue(bot._maybe_run_upgrades(only_kind='pets'))
             opened.assert_called_once_with('pets')
@@ -691,10 +692,12 @@ class UpgradeSchedulingTests(unittest.TestCase):
         pets = saved['categories']['pets']
         self.assertEqual((pets['at'],pets['status'],pets['availability']), (501,'busy',[0,1]))
         self.assertEqual(pets['estimated_ends'], [501+71*3600])
+        self.assertEqual(pets['upgrades'], [{'name':'L.A.S.S.I', 'estimated_end':501+71*3600}])
         bot.nav_input.tap.assert_not_called()
         with patch.object(ProgressionRunner, 'run', return_value={'status':'nothing_eligible','availability':(1,1)}):
             bot._maybe_run_upgrades(only_kind='pets')
         self.assertEqual(read(path)['categories']['pets']['estimated_ends'], [])
+        self.assertEqual(read(path)['categories']['pets']['upgrades'], [])
 
     def test_uncertain_return_cannot_delay_other_queue_after_verified_handoff(self):
         from coc_bot.accounts.store import read

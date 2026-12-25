@@ -1,11 +1,12 @@
 from pathlib import Path
-from unittest import TestCase
+import shutil
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from coc_bot.upgrades.timers import _duration, detail_estimates, menu_estimates
+from coc_bot.upgrades.timers import _duration, detail_estimates, menu_estimates, menu_status
 
 
 def frame(name):
@@ -16,6 +17,52 @@ def frame(name):
 
 
 class TimerTests(TestCase):
+    @skipUnless(shutil.which('tesseract'), 'needs OCR')
+    def test_actual_construction_laboratory_and_pet_names_stay_on_their_rows(self):
+        for path, kind, slots, names in [
+                ('upgrades/builders-active-rows', 'buildings', (2,5), ['Gold Mine', 'Clan Castle', 'Army Camp']),
+                ('upgrades/goblin-builder-counter', 'buildings', (3,5), ['Dark Barracks', 'Gold Storage']),
+                ('requests/upgrade-multiple-builders', 'buildings', (4,5), ["Builder's Hut"]),
+                ('progression/running-upgrade', 'buildings', (1,2), ['Army Camp']),
+                ('upgrades/lab-active-row', 'research', (0,1), ['Giant']),
+                ('upgrades/goblin-research-counter', 'research', (0,1), ['Electro Dragon']),
+                ('upgrades/pet-running-panel', 'pets', (0,1), ['L.A.S.S.I'])]:
+            with self.subTest(path=path):
+                status = menu_status(frame(path), slots, kind)
+                self.assertEqual([item['name'] for item in status['upgrades']], names)
+                self.assertEqual([item['estimated_end'] for item in status['upgrades']], status['estimated_ends'])
+
+    @patch('coc_bot.upgrades.timers.time.time', return_value=100)
+    def test_preserves_duplicates_and_partial_rows_without_shifting_timers(self, _):
+        image = frame('upgrades/builders-active-rows')
+        image[149:177,1701:1814] = 0
+        with patch('coc_bot.upgrades.timers.text', side_effect=['Gold Mine','Unknown','Gold Mine']):
+            status = menu_status(image, (2,5), 'buildings')
+        self.assertEqual(status['upgrades'], [
+            {'name':'Gold Mine', 'estimated_end':100+4*3600+59*60},
+            {'name':None, 'estimated_end':None},
+            {'name':'Gold Mine', 'estimated_end':100+89*3600}])
+        self.assertEqual(status['estimated_ends'], [])
+
+    def test_readable_name_without_time_and_missing_ocr_are_independent(self):
+        image = frame('upgrades/builders-active-rows')
+        with patch('coc_bot.upgrades.timers.text', side_effect=FileNotFoundError) as ocr:
+            status = menu_status(image, (2,5), 'buildings')
+        ocr.assert_called_once()
+        self.assertEqual(len(status['estimated_ends']), 3)
+        self.assertTrue(all(item['name'] is None for item in status['upgrades']))
+        with patch('coc_bot.upgrades.timers.text', return_value='Gold Mine') as ocr:
+            image[95:120,1701:1814] = 0
+            self.assertEqual(menu_status(image, (1,2), 'buildings')['upgrades'],
+                             [{'name':'Gold Mine', 'estimated_end':None}])
+            self.assertIsNone(menu_status(image, (0,1), 'research')['upgrades'][0]['name'])
+            ocr.reset_mock()
+            self.assertEqual(menu_status(image, (1,2), 'buildings', lambda:True)['upgrades'], [])
+            offered = frame('upgrades/pet-menu-panel')
+            self.assertEqual(menu_status(offered, (1,1), 'pets')['upgrades'], [])
+            self.assertFalse(any(r['name'] for r in menu_status(offered, (0,1), 'pets')['upgrades']))
+            ocr.assert_not_called()
+
     def test_real_active_rows_and_next_builder(self):
         for path, slots, durations in [
                 ('upgrades/pet-running-panel', (0, 1), [2*86400+23*3600]),
